@@ -6,16 +6,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List
 
-from fastapi import APIRouter, File, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 
-from app.agent.pipeline import get_agent_pipeline, get_react_executor, reset_agent_pipeline
+from app.bootstrap import reset_agent_pipeline
+from app.api.chat_service import RoutedChatService, present_history
 from app.api.schemas import (
-    ArtifactItem,
     ChatHistoryResponse,
     ChatRequest,
     ChatResponse,
@@ -23,12 +24,12 @@ from app.api.schemas import (
     KnowledgeListResponse,
     SessionInfo,
     SessionListResponse,
-    ToolCallSummary,
     UploadResponse,
 )
-from app.storage import chat_store
+from app.runtime.storage import chat_store
 from app.config import settings
-from app.rag.auto_index import rebuild_index
+from app.runtime.retrieval.auto_index import rebuild_index
+from app.harness.memory.compaction import ContextOverflowError
 
 logger = logging.getLogger(__name__)
 
@@ -48,170 +49,117 @@ for _exts in _ALLOWED_EXTENSIONS.values():
 
 @router.post("/chat", response_model=ChatResponse)
 def chat(req: ChatRequest) -> ChatResponse:
-    """Chat endpoint — dispatches to orchestrator or ReAct tool use."""
-    session_id = getattr(req, "session_id", None) or "default"
-    user_id = getattr(req, "user_id", None) or "default"
-    mode = (getattr(req, "mode", None) or "orchestrator").lower()
-
-    # Ensure session exists (auto-create with first user message as title)
-    chat_store.create_session(session_id, title=req.query[:30] or "New Chat")
-
-    if mode == "react":
-        executor = get_react_executor()
-        result = executor.run(req.query)
-
-        # Persist user query + final answer to chat history (skip ReAct internals)
-        chat_store.save_message(session_id, "user", req.query)
-        chat_store.save_message(session_id, "assistant", result.answer)
-
-        return ChatResponse(
-            answer=result.answer,
-            debug_trace=result.debug_trace or None,
-            evidence_used=[],
-            citations=[],
-            mode="react",
-            artifacts=[ArtifactItem(**a) for a in result.artifacts],
-            tool_calls=[
-                ToolCallSummary(
-                    name=tc.name,
-                    arguments=tc.arguments,
-                    error=tc.error,
-                )
-                for tc in result.tool_calls
-            ],
-        )
-
-    # Default: orchestrator path
-    pipeline = get_agent_pipeline()
-    use_rag = getattr(req, "use_rag", True)
-    result = pipeline.run(
-        query=req.query, session_id=session_id, user_id=user_id, use_rag=use_rag,
-    )
-    citations = [
-        {"id": c.id, "source": c.source, "text": c.text}
-        for c in getattr(result, "citations", [])
-    ]
-    return ChatResponse(
-        answer=result.answer,
-        debug_trace=result.debug_trace or None,
-        evidence_used=result.evidence_used,
-        citations=citations,
-        mode="orchestrator",
-    )
+    """Run the same request-local dispatch used by the SSE endpoint."""
+    try:
+        return RoutedChatService().run(req)
+    except ContextOverflowError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except Exception:
+        logger.exception("Chat dispatch failed")
+        raise HTTPException(status_code=500, detail="暂时无法完成请求，请稍后重试。") from None
 
 
 @router.post("/chat/stream")
 def chat_stream(req: ChatRequest):
-    """SSE streaming chat endpoint.
+    """SSE status updates followed by a completed answer and full result metadata.
 
-    Event types:
-      - ``evidence``: retrieved evidence list (sent once before generation)
-      - ``token``:     incremental LLM token
-      - ``done``:      generation complete, carries debug_trace
-      - ``error``:     on failure
+    Workflow execution is buffered: ``token`` contains the completed answer,
+    not simulated incremental model output. Both endpoints run the same path.
     """
-    from app.agent.context_builder import (
-        build_final_context,
-        filter_retrieved_docs,
-        parse_llm_response,
-    )
+    async def event_generator():
+        # Consume one complete run on one worker. Iterating a synchronous
+        # generator directly via StreamingResponse can switch workers at every
+        # yield, and suspended session locks can exhaust that worker pool.
+        loop = asyncio.get_running_loop()
+        queue = asyncio.Queue()
+        cancelled = threading.Event()
 
-    pipeline = get_agent_pipeline()
-    session_id = getattr(req, "session_id", None) or "default"
-    user_id = getattr(req, "user_id", None) or "default"
-    use_rag = getattr(req, "use_rag", True)
+        def publish(item):
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, item)
+                except RuntimeError:
+                    pass  # The client/server loop closed while sync I/O finished.
 
-    chat_store.create_session(session_id, title=req.query[:30] or "New Chat")
+        def produce():
+            iterator = None
+            try:
+                iterator = RoutedChatService().events(req, cancellation=cancelled)
+                for event, payload in iterator:
+                    if cancelled.is_set():
+                        break
+                    publish((event, payload))
+            except ContextOverflowError as exc:
+                if not cancelled.is_set():
+                    publish(("error", {"message": str(exc)}))
+            except Exception:
+                if not cancelled.is_set():
+                    logger.exception("Stream dispatch failed")
+                    publish(("error", {"message": "暂时无法完成请求，请稍后重试。"}))
+            finally:
+                try:
+                    if iterator is not None:
+                        iterator.close()
+                finally:
+                    publish(None)
 
-    def event_generator():
+        worker = loop.run_in_executor(None, produce)
         try:
-            if not use_rag:
-                # Chat-only branch: no retrieval, no evidence event.
-                short_term = pipeline._recall_short_term(session_id)
-                long_term = pipeline._recall_long_term(req.query, user_id)
-                parts = []
-                if long_term.strip():
-                    parts.append("## 长期记忆\n" + long_term.strip())
-                if short_term.strip():
-                    parts.append("## 对话历史\n" + short_term.strip())
-                parts.append("## 用户问题\n" + req.query.strip())
-                user_message = "\n\n".join(parts)
-
-                yield _sse("evidence", {"evidence_used": [], "citations": []})
-
-                raw_parts = []
-                for token in pipeline.llm.stream_generate(
-                    system_prompt=settings.chat_only_system_prompt,
-                    user_message=user_message,
-                ):
-                    raw_parts.append(token)
-                    yield _sse("token", {"text": token})
-
-                final_answer = "".join(raw_parts).strip()
-                chat_store.save_message(session_id, "user", req.query)
-                chat_store.save_message(session_id, "assistant", final_answer)
-                pipeline.memory.save_message(session_id, role="user", content=req.query)
-                pipeline.memory.save_message(session_id, role="assistant", content=final_answer)
-
-                yield _sse("done", {
-                    "debug_trace": "chat-only mode (RAG disabled)",
-                    "evidence_used": [],
-                })
-                return
-
-            # 1. Retrieve + filter
-            kb = pipeline.knowledge_base
-            candidates = kb.retrieve(req.query)
-            filtered = filter_retrieved_docs(candidates)
-            evidence_texts = [chunk.text for chunk, _ in filtered]
-
-            # 2. Build citations from filtered chunks
-            citations = [
-                {"id": i + 1, "source": chunk.metadata.get("source", "unknown"), "text": chunk.text[:settings.citation_excerpt_chars].strip()}
-                for i, (chunk, _) in enumerate(filtered)
-            ]
-
-            # 3. Send evidence + citations to client first
-            yield _sse("evidence", {"evidence_used": evidence_texts, "citations": citations})
-
-            # 3. Build context
-            final_context = build_final_context(
-                query=req.query,
-                evidence_texts=evidence_texts,
-            )
-
-            # 4. Stream LLM tokens
-            raw_parts = []
-            for token in pipeline.llm.stream_generate(
-                system_prompt=settings.rag_system_prompt,
-                user_message=final_context,
-            ):
-                raw_parts.append(token)
-                yield _sse("token", {"text": token})
-
-            # 5. Parse the full response for debug_trace
-            raw = "".join(raw_parts)
-            debug_trace, final_answer, evidence_from_llm = parse_llm_response(raw)
-
-            # 6. Save to memory / chat store (embed citations as metadata)
-            chat_store.save_message(session_id, "user", req.query)
-            citations_tag = ""
-            if citations:
-                citations_tag = "\n<!--CITATIONS:" + json.dumps(citations, ensure_ascii=False) + "-->"
-            chat_store.save_message(session_id, "assistant", final_answer + citations_tag)
-
-            yield _sse("done", {
-                "debug_trace": debug_trace,
-                "evidence_used": evidence_from_llm or evidence_texts,
-            })
-        except Exception as e:
-            logger.exception("Stream error")
-            yield _sse("error", {"message": str(e)})
+            yield _sse("status", {"status": "processing", "buffered": True, "mode": req.mode})
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                event, payload = item
+                if event == "routing":
+                    yield _sse("routing", payload)
+                elif event in {"validation", "repair"}:
+                    # Progress metadata is compact and cannot expose internal
+                    # evidence, prompts, or the AgentResult.validation object.
+                    progress = {}
+                    if isinstance(payload, dict):
+                        for key in ("phase", "status"):
+                            if isinstance(payload.get(key), str):
+                                progress[key] = payload[key]
+                        if isinstance(payload.get("attempt"), int) and not isinstance(payload["attempt"], bool):
+                            progress["attempt"] = payload["attempt"]
+                        if isinstance(payload.get("targets"), list):
+                            progress["targets"] = [target for target in payload["targets"] if isinstance(target, str)]
+                    yield _sse(event, progress)
+                elif event == "error":
+                    yield _sse("error", payload)
+                elif event == "result":
+                    result = payload.model_dump()
+                    yield _sse("evidence", {
+                        "evidence_used": result["evidence_used"], "citations": result["citations"],
+                    })
+                    yield _sse("token", {"text": result["answer"]})
+                    yield _sse("done", result)
+            await worker
+        finally:
+            # Cooperative cancellation prevents subsequent calls/commits. It
+            # does not pretend to kill an already-running synchronous operation.
+            cancelled.set()
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/artifacts/{filename}")
+def download_artifact(filename: str) -> FileResponse:
+    """Serve generated PDF basenames only, including protection against symlinks."""
+    if Path(filename).name != filename or "\\" in filename or Path(filename).suffix.lower() != ".pdf":
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    root = Path(settings.pdf_exports_dir).resolve()
+    path = (root / filename).resolve()
+    if path.parent != root or not path.is_file():
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    return FileResponse(
+        path, media_type="application/pdf", filename=filename,
+        headers={"X-Content-Type-Options": "nosniff"},
     )
 
 
@@ -237,7 +185,7 @@ def get_sessions() -> SessionListResponse:
 def get_history(session_id: str) -> ChatHistoryResponse:
     """Get all messages for a session."""
     messages = chat_store.get_messages(session_id)
-    return ChatHistoryResponse(session_id=session_id, messages=messages)
+    return ChatHistoryResponse(session_id=session_id, messages=present_history(messages))
 
 
 @router.patch("/chat/sessions/{session_id}")

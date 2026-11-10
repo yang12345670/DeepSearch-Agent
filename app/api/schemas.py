@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -22,27 +22,28 @@ class ChatRequest(BaseModel):
     )
     use_rag: bool = Field(
         default=True,
-        description="If False, skip retrieval and answer using conversation context only.",
+        description="Enable knowledge-base retrieval. Does not disable financial data tools.",
     )
-    mode: str = Field(
-        default="orchestrator",
+    mode: Literal["auto", "orchestrator", "react"] = Field(
+        default="auto",
         description=(
-            "Agent dispatch mode: 'orchestrator' (Planner→RAG→Summarizer, "
-            "default) or 'react' (LLM-driven tool-use loop with pluggable tools)."
+            "Dispatch mode: 'auto' routes intent to a fixed skill workflow or general chat; "
+            "'orchestrator' and 'react' explicitly select legacy execution."
         ),
     )
 
 
 class ArtifactItem(BaseModel):
-    """A side-effect produced by a ReAct tool call (file path, etc.)."""
+    """A file produced by a workflow or legacy tool call."""
 
     type: str = Field(..., description="Artifact type, e.g. 'pdf'.")
     file_path: str = Field(..., description="Server-side file path.")
     size_bytes: Optional[int] = None
+    download_url: Optional[str] = Field(default=None, description="Safe relative download URL.")
 
 
 class ToolCallSummary(BaseModel):
-    """Compact view of one ReAct tool invocation."""
+    """Compact view of one workflow or ReAct tool invocation."""
 
     name: str
     arguments: dict = Field(default_factory=dict)
@@ -57,12 +58,56 @@ class CitationItem(BaseModel):
     text: str = Field(..., description="Evidence text snippet (truncated).")
 
 
+class RoutingMetadata(BaseModel):
+    """Public routing result, without classifier prompts or provider credentials."""
+
+    status: Literal["skill", "general", "clarify"]
+    skill_id: Optional[str] = None
+    source: Literal["jev", "llm_fallback", "disabled"]
+    probabilities: dict[str, float] = Field(default_factory=dict)
+    top_probability: Optional[float] = None
+    applicability: Optional[float] = None
+    reason_code: str = ""
+    question: str = ""
+    fallback_used: bool = False
+
+
+class AcceptanceCheck(BaseModel):
+    """One public requirement check; original evidence stays internal."""
+
+    id: str
+    label: str
+    status: Literal["passed", "failed", "unverified"]
+    reason: str = ""
+    repairable: bool = False
+    required: bool = True
+
+
+class AcceptanceRepair(BaseModel):
+    attempt: int = Field(ge=1)
+    targets: List[str] = Field(default_factory=list)
+    status: str
+
+
+class AcceptanceReport(BaseModel):
+    """Requirement coverage, separate from independent factual verification."""
+
+    status: Literal["complete", "partial", "blocked", "clarify"]
+    checks: List[AcceptanceCheck] = Field(default_factory=list)
+    completed: List[str] = Field(default_factory=list)
+    gaps: List[AcceptanceCheck] = Field(default_factory=list)
+    repair_attempts: int = Field(default=0, ge=0)
+    repairs: List[AcceptanceRepair] = Field(default_factory=list)
+
+
 class ChatResponse(BaseModel):
     """POST /chat response body."""
 
+    run_id: Optional[str] = Field(default=None, description="Harness run identifier.")
+
     answer: str = Field(
         ...,
-        description="Clean user-facing answer (from FINAL_ANSWER block).",
+        description="Clean user-facing answer.",
     )
     debug_trace: Optional[str] = Field(
         default=None,
@@ -76,14 +121,18 @@ class ChatResponse(BaseModel):
         default_factory=list,
         description="Source-linked citations for [n] references in the answer.",
     )
-    mode: str = Field(default="orchestrator", description="Mode actually used.")
+    mode: Literal["auto", "orchestrator", "react"] = Field(default="auto", description="Requested dispatch mode.")
+    routing: Optional[RoutingMetadata] = None
+    workflow_status: Optional[Literal["complete", "partial", "blocked", "clarify"]] = None
+    acceptance: Optional[AcceptanceReport] = None
+    parameters: Optional[dict] = None
     artifacts: List[ArtifactItem] = Field(
         default_factory=list,
         description="Files produced by tools (e.g. generated PDFs).",
     )
     tool_calls: List[ToolCallSummary] = Field(
         default_factory=list,
-        description="Compact ReAct tool-call trace (empty for orchestrator mode).",
+        description="Compact tool-call trace (empty for general chat).",
     )
 
 

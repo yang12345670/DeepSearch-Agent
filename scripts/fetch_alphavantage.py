@@ -19,8 +19,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.config import settings
-from app.ingest import state
-from app.ingest.av_adapter import fetch_news
+from app.runtime.ingest import state
+from app.runtime.ingest.av_adapter import fetch_news
 
 
 def main() -> None:

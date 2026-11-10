@@ -12,10 +12,11 @@ data/memory/
 backup/
 
 # Trained models / large binary artifacts (3.6 GB — git can't carry this)
-models/
+/models/
 
 # Runtime / per-session data (regenerated on the fly)
 data/chat.db
+data/chat.db-*
 data/exports/
 data/finance_source_state.json
 data/financial_cache/

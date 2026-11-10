@@ -757,7 +757,17 @@
         opacity: 0.6;
         cursor: not-allowed;
       }
+      .acceptance-panel { margin: 8px 0 14px; font-size: 12px; color: var(--text-secondary, #64748b); }
+      .acceptance-panel summary { cursor: pointer; }
+      .acceptance-panel p, .acceptance-panel ul { margin: 8px 0; }
+      .acceptance-panel li { margin: 4px 0; overflow-wrap: anywhere; }
+      .acceptance-badge { display: inline-block; padding: 2px 8px; border-radius: 10px; background: #e2e8f0; color: #334155; font-weight: 600; }
+      .acceptance-complete { background: #dcfce7; color: #166534; }
+      .acceptance-partial, .acceptance-clarify { background: #fef3c7; color: #92400e; }
+      .acceptance-blocked { background: #fee2e2; color: #991b1b; }
     </style>
+    <link rel="stylesheet" href="/assets/answers.css" />
+    <link rel="stylesheet" href="/assets/memory.css" />
   </head>
   <body>
     <main class="container">
@@ -790,6 +800,7 @@
 
       <!-- Toolbar -->
       <nav class="toolbar">
+        <button class="toolbar-btn" id="preferencesBtn" type="button" aria-haspopup="dialog">我的记忆</button>
         <button class="toolbar-btn" id="knowledgeBtn" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -843,6 +854,10 @@
     </main>
 
     <script src="config.js"></script>
+    <script src="/assets/memory.js" defer></script>
+    <script src="/assets/vendor/marked.umd.js"></script>
+    <script src="/assets/vendor/purify.min.js"></script>
+    <script src="/assets/answer-renderer.js"></script>
     <script>
       if (!window.DEEPSEARCH_CONFIG) {
         const configError = document.createElement("p");
@@ -1267,17 +1282,115 @@
         chatEl.scrollTop = chatEl.scrollHeight;
       }
 
+      function visibleAnswer(raw, complete) {
+        var start = raw.indexOf("[FINAL_ANSWER]");
+        var text = start >= 0 ? raw.slice(start + "[FINAL_ANSWER]".length) : raw;
+        text = text.split("[/FINAL_ANSWER]")[0]
+          .replace(/\[DEBUG_TRACE_START\][\s\S]*?(?:\[DEBUG_TRACE_END\]|$)/g, "")
+          .replace(/\[EVIDENCE_USED\][\s\S]*/g, "")
+          .replace(/\[FINAL_ANSWER\]/g, "");
+        if (!complete) {
+          var bracket = text.lastIndexOf("[");
+          var tail = bracket >= 0 ? text.slice(bracket) : "";
+          if (tail && ["[FINAL_ANSWER]", "[/FINAL_ANSWER]", "[DEBUG_TRACE_START]", "[DEBUG_TRACE_END]", "[EVIDENCE_USED]"].some(function (tag) { return tag.startsWith(tail); })) text = text.slice(0, bracket);
+        }
+        return text.trim();
+      }
+
+      function responseLabel(data) {
+        if (data.routing && data.routing.status === "clarify") return "需要补充信息";
+        if (data.routing && data.routing.status === "skill") {
+          if (data.workflow_status === "blocked") return "需要补充信息";
+          return "财务分析";
+        }
+        return "分析结果";
+      }
+
+      // Requirement coverage is separate from independent factual verification.
+      function acceptancePanel(report) {
+        if (!report || typeof report !== "object") return null;
+        var labels = { complete: "已完成", partial: "部分完成", blocked: "未完成", clarify: "待补充" };
+        var state = Object.prototype.hasOwnProperty.call(labels, report.status) ? report.status : "unverified";
+        var panel = document.createElement("details");
+        panel.className = "acceptance-panel";
+        var summary = document.createElement("summary");
+        var badge = document.createElement("span");
+        badge.className = "acceptance-badge acceptance-" + state;
+        badge.textContent = labels[state] || "未核验";
+        summary.appendChild(badge);
+        summary.appendChild(document.createTextNode(" 查看完成情况"));
+        panel.appendChild(summary);
+        var note = document.createElement("p");
+        note.textContent = "此状态表示需求完成情况，不代表所有事实均已独立核实。";
+        panel.appendChild(note);
+        var checks = Array.isArray(report.checks) ? report.checks : [];
+        var gaps = Array.isArray(report.gaps) ? report.gaps : checks.filter(function (check) { return check && check.status !== "passed"; });
+        if (gaps.length) {
+          var heading = document.createElement("strong");
+          heading.textContent = "尚未完成或核验的需求";
+          panel.appendChild(heading);
+          var list = document.createElement("ul");
+          gaps.forEach(function (gap) {
+            if (!gap || typeof gap !== "object") return;
+            var item = document.createElement("li");
+            var label = typeof gap.label === "string" ? gap.label : "需求检查";
+            var reason = typeof gap.reason === "string" ? gap.reason : "";
+            item.textContent = label + (gap.status === "failed" ? "（未通过）" : "（未核验）") + (reason ? "：" + reason : "");
+            list.appendChild(item);
+          });
+          panel.appendChild(list);
+        }
+        var repairs = Array.isArray(report.repairs) ? report.repairs : [];
+        if (repairs.length || Number.isInteger(report.repair_attempts) && report.repair_attempts > 0) {
+          var title = document.createElement("strong");
+          title.textContent = "补全尝试";
+          panel.appendChild(title);
+          var list = document.createElement("ul");
+          var outcomes = { passed: "已通过", success: "已补全", succeeded: "已补全", complete: "已补全", failed: "未补全", partial: "部分补全", blocked: "无法补全", unverified: "尚未核验", no_progress: "未取得进展", unsupported: "暂不支持", exhausted: "预算已用尽" };
+          repairs.forEach(function (repair, index) {
+            if (!repair || typeof repair !== "object") return;
+            var item = document.createElement("li");
+            var targets = (Array.isArray(repair.targets) ? repair.targets : []).filter(function (id) { return typeof id === "string"; }).map(function (id) {
+              var check = checks.find(function (entry) { return entry && entry.id === id; });
+              return check && typeof check.label === "string" ? check.label : id;
+            });
+            var outcome = typeof repair.status === "string" ? repair.status : "unverified";
+            item.textContent = "第 " + (Number.isInteger(repair.attempt) && repair.attempt > 0 ? repair.attempt : index + 1) + " 次：" + (Object.prototype.hasOwnProperty.call(outcomes, outcome) ? outcomes[outcome] : outcome) + (targets.length ? " · " + targets.join("、") : "");
+            list.appendChild(item);
+          });
+          if (!repairs.length) {
+            var item = document.createElement("li");
+            item.textContent = "已尝试 " + report.repair_attempts + " 次，未提供详细结果。";
+            list.appendChild(item);
+          }
+          panel.appendChild(list);
+        }
+        return panel;
+      }
+
       /* ---- Render a structured AI response ---- */
-      function addAIMessage(data) {
+      function addAIMessage(data, existingRow) {
         var answer = (data.answer || "").trim();
 
         // Extract embedded citations from stored content (<!--CITATIONS:[...]-->)
-        if (!data.citations || data.citations.length === 0) {
-          var citeMatch = answer.match(/<!--CITATIONS:(.*?)-->/);
-          if (citeMatch) {
+        var citeMatch = answer.match(/<!--CITATIONS:([\s\S]*?)-->/);
+        if (citeMatch) {
+          if (!data.citations || data.citations.length === 0) {
             try { data.citations = JSON.parse(citeMatch[1]); } catch (e) {}
-            answer = answer.replace(/\n?<!--CITATIONS:.*?-->/, "").trim();
           }
+          answer = answer.replace(/\n?<!--CITATIONS:[\s\S]*?-->/g, "").trim();
+        }
+        var metadataMatches = Array.from(answer.matchAll(/<!--CHAT_METADATA:([\s\S]*?)-->/g));
+        var metadataMatch = metadataMatches.length ? metadataMatches[metadataMatches.length - 1] : null;
+        if (metadataMatch) {
+          try {
+            var metadata = JSON.parse(metadataMatch[1]);
+            data.artifacts = data.artifacts || metadata.artifacts;
+            data.routing = data.routing || metadata.routing;
+            data.workflow_status = data.workflow_status || metadata.workflow_status;
+            data.acceptance = data.acceptance || metadata.acceptance;
+          } catch (e) {}
+          answer = answer.replace(/\n?<!--CHAT_METADATA:[\s\S]*?-->/g, "").trim();
         }
 
         var isFallback = false;
@@ -1298,8 +1411,9 @@
           is_fallback: isFallback,
         });
 
-        const row = document.createElement("div");
+        const row = existingRow || document.createElement("div");
         row.className = "row ai";
+        row.replaceChildren();
 
         const bubble = document.createElement("div");
         bubble.className = "bubble";
@@ -1318,7 +1432,7 @@
           details.className = "debug-panel";
 
           const summary = document.createElement("summary");
-          summary.textContent = "Intermediate Steps";
+          summary.textContent = "查看执行过程";
           details.appendChild(summary);
 
           const body = document.createElement("div");
@@ -1342,18 +1456,28 @@
 
         const answerLabel = document.createElement("div");
         answerLabel.className = "answer-label";
-        answerLabel.textContent = isFallback ? "Output (parse failed, fallback)" : "Output";
+        answerLabel.textContent = isFallback ? "暂时无法生成回答" : responseLabel(data);
         answerSection.appendChild(answerLabel);
+        var acceptance = acceptancePanel(data.acceptance);
+        if (acceptance) answerSection.appendChild(acceptance);
 
         const answerDiv = document.createElement("div");
         answerDiv.className = "answer-text";
-        var answerHtml = cleanAnswer
-          .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-          .replace(/\[(\d+)\]/g, '<span class="cite-badge" data-cite="$1" title="Click to view source">[$1]</span>');
-        answerDiv.innerHTML = answerHtml;
+        DeepSearchMarkdown.render(answerDiv, cleanAnswer, data.citations || []);
         answerSection.appendChild(answerDiv);
 
         bubble.appendChild(answerSection);
+
+        (Array.isArray(data.artifacts) ? data.artifacts : []).forEach(function (artifact) {
+          // Only link to the backend's restricted PDF download route.
+          if (!artifact || typeof artifact.download_url !== "string" || !/^\/artifacts\/[^/?#]+$/.test(artifact.download_url)) return;
+          var download = document.createElement("a");
+          download.href = API_BASE + artifact.download_url;
+          download.textContent = "下载 PDF 报告";
+          download.className = "artifact-download";
+          download.setAttribute("download", "");
+          bubble.appendChild(download);
+        });
 
         // 3. Citations panel (from data.citations if available)
         const citations = data.citations || [];
@@ -1362,12 +1486,12 @@
           citeSection.className = "citations-section";
           const citeTitle = document.createElement("div");
           citeTitle.className = "cite-title";
-          citeTitle.textContent = "Sources";
+          citeTitle.textContent = "参考来源";
           citeSection.appendChild(citeTitle);
           citations.forEach(function (c) {
             const item = document.createElement("div");
             item.className = "cite-item";
-            item.id = "cite-h-" + c.id + "-" + Math.random().toString(36).slice(2, 6);
+            item.dataset.cite = String(c.id);
             const num = document.createElement("span");
             num.className = "cite-num";
             num.textContent = "[" + c.id + "]";
@@ -1392,7 +1516,7 @@
 
           const evTitle = document.createElement("div");
           evTitle.className = "ev-title";
-          evTitle.textContent = "Cited Evidence";
+          evTitle.textContent = "引用依据";
           evSection.appendChild(evTitle);
 
           evidenceUsed.forEach(function (ev) {
@@ -1405,9 +1529,21 @@
           bubble.appendChild(evSection);
         }
 
+        var debugPanel = bubble.querySelector(".debug-panel");
+        if (debugPanel) bubble.appendChild(debugPanel);
+        bubble.addEventListener("click", function (event) {
+          var badge = event.target.closest("button.cite-badge");
+          if (!badge) return;
+          var target = Array.from(bubble.querySelectorAll(".cite-item")).find(function (item) { return item.dataset.cite === badge.dataset.cite; });
+          if (target) {
+            target.classList.add("is-highlighted");
+            target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            setTimeout(function () { target.classList.remove("is-highlighted"); }, 2000);
+          }
+        });
         row.appendChild(bubble);
-        chatEl.appendChild(row);
-        chatEl.scrollTop = chatEl.scrollHeight;
+        if (!existingRow) chatEl.appendChild(row);
+        return row;
       }
 
       /* ---- Error fallback ---- */
@@ -1466,7 +1602,7 @@
         answerSection.className = "answer-section";
         const answerLabel = document.createElement("div");
         answerLabel.className = "answer-label";
-        answerLabel.textContent = "Output";
+        answerLabel.textContent = "分析结果";
         answerSection.appendChild(answerLabel);
         const answerDiv = document.createElement("div");
         answerDiv.className = "answer-text";
@@ -1480,14 +1616,15 @@
         var debugTrace = "";
         var evidenceUsed = [];
         var citations = [];
-        var isInFinalAnswer = false;
         var displayText = "";
+        var resultMetadata = {};
+        var completed = false;
 
         try {
           const response = await fetch(API_BASE + "/chat/stream", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ session_id: SESSION_ID, query: query, use_rag: USE_RAG }),
+            body: JSON.stringify({ session_id: SESSION_ID, query: query, use_rag: USE_RAG, mode: "auto" }),
           });
 
           if (!response.ok) throw new Error("HTTP " + response.status);
@@ -1495,6 +1632,7 @@
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
           var buffer = "";
+          var currentEvent = "";
 
           while (true) {
             const { done, value } = await reader.read();
@@ -1504,7 +1642,6 @@
             var lines = buffer.split("\n");
             buffer = lines.pop();
 
-            var currentEvent = "";
             for (var i = 0; i < lines.length; i++) {
               var line = lines[i];
               if (line.startsWith("event: ")) {
@@ -1513,30 +1650,27 @@
                 var payload = JSON.parse(line.slice(6));
                 if (currentEvent === "token") {
                   rawText += payload.text;
-                  // Parse on-the-fly: extract FINAL_ANSWER content for display
-                  var faStart = rawText.indexOf("[FINAL_ANSWER]");
-                  var faEnd = rawText.indexOf("[/FINAL_ANSWER]");
-                  if (faStart !== -1) {
-                    var afterTag = faStart + "[FINAL_ANSWER]".length;
-                    if (faEnd !== -1) {
-                      displayText = rawText.slice(afterTag, faEnd).trim();
-                    } else {
-                      displayText = rawText.slice(afterTag).trim();
-                    }
-                    // Strip template placeholder and residual tags
-                    if (displayText.startsWith("（面向用户")) displayText = "";
-                    var liveText = displayText
-                      .replace(/\[EVIDENCE_USED\][\s\S]*/g, "")
-                      .replace(/\[\/FINAL_ANSWER\]/g, "")
-                      .trim();
-                    answerDiv.textContent = liveText;
-                  }
-                  chatEl.scrollTop = chatEl.scrollHeight;
+                  var followScroll = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 100;
+                  displayText = visibleAnswer(rawText, false);
+                  DeepSearchMarkdown.render(answerDiv, displayText, citations);
+                  if (followScroll) chatEl.scrollTop = chatEl.scrollHeight;
                 } else if (currentEvent === "evidence") {
                   citations = payload.citations || [];
+                  evidenceUsed = payload.evidence_used || [];
+                } else if (currentEvent === "status") {
+                  answerLabel.textContent = "正在处理";
+                } else if (currentEvent === "validation" || currentEvent === "repair") {
+                  answerLabel.textContent = currentEvent === "validation" ? "正在检查完成情况" : "正在补全缺项";
+                } else if (currentEvent === "routing") {
+                  resultMetadata.routing = payload;
+                  answerLabel.textContent = responseLabel(resultMetadata);
                 } else if (currentEvent === "done") {
+                  completed = true;
+                  resultMetadata = payload;
                   debugTrace = payload.debug_trace || "";
                   evidenceUsed = payload.evidence_used || [];
+                  citations = payload.citations || citations;
+                  if (typeof payload.answer === "string") rawText = payload.answer;
                 } else if (currentEvent === "error") {
                   throw new Error(payload.message);
                 }
@@ -1545,98 +1679,17 @@
             }
           }
 
+          if (!completed) throw new Error("响应中断，请重试。");
           var elapsedSec = stopThinking(startTime);
 
-          // Rebuild bubble with full structure (time badge, debug trace, evidence)
-          bubble.innerHTML = "";
-
-          // Time badge
-          var badge = document.createElement("div");
-          badge.className = "time-badge";
-          badge.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>' + elapsedSec + "s";
-          bubble.appendChild(badge);
-
-          // Debug trace
-          if (debugTrace) {
-            var details = document.createElement("details");
-            details.className = "debug-panel";
-            var summary = document.createElement("summary");
-            summary.textContent = "Intermediate Steps";
-            details.appendChild(summary);
-            var body = document.createElement("div");
-            body.className = "trace-body";
-            body.textContent = debugTrace;
-            details.appendChild(body);
-            bubble.appendChild(details);
-          }
-
-          // Final answer with citation badges
-          // Clean up any residual tags from raw output
-          var cleanAnswer = (displayText || rawText)
-            .replace(/\[EVIDENCE_USED\][\s\S]*/g, "")
-            .replace(/\[\/FINAL_ANSWER\]/g, "")
-            .replace(/\[FINAL_ANSWER\]/g, "")
-            .replace(/\[DEBUG_TRACE_START\][\s\S]*?\[DEBUG_TRACE_END\]/g, "")
-            .trim();
-          var finalSection = document.createElement("div");
-          finalSection.className = "answer-section";
-          var finalLabel = document.createElement("div");
-          finalLabel.className = "answer-label";
-          finalLabel.textContent = "Output";
-          finalSection.appendChild(finalLabel);
-          var finalDiv = document.createElement("div");
-          finalDiv.className = "answer-text";
-          // Replace [1], [2] etc with styled citation badges
-          var answerHtml = cleanAnswer
-            .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-            .replace(/\[(\d+)\]/g, '<span class="cite-badge" data-cite="$1" title="Click to view source">[$1]</span>');
-          finalDiv.innerHTML = answerHtml;
-          finalSection.appendChild(finalDiv);
-          bubble.appendChild(finalSection);
-
-          // Citations panel (sources)
-          if (citations.length > 0) {
-            var citeSection = document.createElement("div");
-            citeSection.className = "citations-section";
-            var citeTitle = document.createElement("div");
-            citeTitle.className = "cite-title";
-            citeTitle.textContent = "Sources";
-            citeSection.appendChild(citeTitle);
-            citations.forEach(function (c) {
-              var item = document.createElement("div");
-              item.className = "cite-item";
-              item.id = "cite-" + c.id;
-              var num = document.createElement("span");
-              num.className = "cite-num";
-              num.textContent = "[" + c.id + "]";
-              item.appendChild(num);
-              var src = document.createElement("span");
-              src.className = "cite-source";
-              src.textContent = c.source;
-              item.appendChild(src);
-              var txt = document.createElement("div");
-              txt.className = "cite-text";
-              txt.textContent = c.text;
-              item.appendChild(txt);
-              citeSection.appendChild(item);
-            });
-            bubble.appendChild(citeSection);
-
-            // Click citation badge to highlight source
-            bubble.querySelectorAll(".cite-badge").forEach(function (badge) {
-              badge.addEventListener("click", function () {
-                var citeId = badge.getAttribute("data-cite");
-                var target = document.getElementById("cite-" + citeId);
-                if (target) {
-                  target.style.background = "#fff3cd";
-                  target.scrollIntoView({ behavior: "smooth", block: "nearest" });
-                  setTimeout(function () { target.style.background = ""; }, 2000);
-                }
-              });
-            });
-          }
-
-          chatEl.scrollTop = chatEl.scrollHeight;
+          var followScroll = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 100;
+          addAIMessage({ answer: visibleAnswer(rawText, true), debug_trace: debugTrace,
+            evidence_used: evidenceUsed, citations: citations, routing: resultMetadata.routing,
+            workflow_status: resultMetadata.workflow_status, artifacts: resultMetadata.artifacts,
+            acceptance: resultMetadata.acceptance,
+            tool_calls: resultMetadata.tool_calls, parameters: resultMetadata.parameters,
+            _elapsed: elapsedSec }, row);
+          if (followScroll) chatEl.scrollTop = chatEl.scrollHeight;
           loadSessions({ skipHistory: true });
         } catch (err) {
           stopThinking(startTime);

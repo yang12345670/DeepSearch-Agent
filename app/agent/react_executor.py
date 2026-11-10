@@ -18,11 +18,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from app.agent.tools import get_openai_tools_schema, get_tool, load_builtin_tools
-from app.llm.client import LLMClient
+from app.contracts import ModelClient, ToolExecutor, RunControlError
+from app.agent.financial_response import compose_financial_answer, financial_pdf_sections
+from app.agent.skills import load_skill_instructions
 
 from app.config import settings
 
@@ -48,6 +51,56 @@ class ReActResult:
     artifacts: List[Dict[str, Any]] = field(default_factory=list)
     truncated: bool = False
     debug_trace: str = ""
+    error: str = ""
+    validation: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        checks = [{"id": "react.finished", "label": "工具执行完成",
+                   "status": "failed" if self.truncated or self.error else "passed",
+                   "reason": self.error or ("达到工具轮数上限" if self.truncated else "工具执行正常结束，回答覆盖由最终验收复核"),
+                   "repairable": False}]
+        evidence = []
+        for i, call in enumerate(self.tool_calls):
+            checks.append({"id": f"react.tool.{i}", "label": call.name,
+                           "status": "failed" if call.error else "passed",
+                           "reason": str(call.error or "工具已返回结果；不代表语义完整性"), "repairable": False})
+            # Only source-bearing tool payloads; assistant content is never evidence.
+            if call.name in {"analyze_financials", "get_financials", "calculate_metrics"} and not call.error:
+                payload = call.response
+                facts = list(payload.get("facts", []))
+                calculations = payload.get("calculations", {})
+                rows = calculations.get("results", []) if isinstance(calculations, dict) else []
+                if call.name == "calculate_metrics":
+                    rows = payload.get("results", [])
+                for row in rows:
+                    if isinstance(row, dict):
+                        facts.extend(row.get("inputs", []))
+                for fact in facts:
+                    if not isinstance(fact, dict) or not fact.get("source_url"):
+                        continue
+                    grounded = {key: fact[key] for key in (
+                        "ticker", "metric", "value", "unit", "period_start", "period_end",
+                        "fiscal_year", "fiscal_period", "filed", "form", "accession", "status",
+                    ) if key in fact}
+                    if grounded:
+                        item = {**fact, "source": str(fact["source_url"]),
+                                "text": json.dumps(grounded, ensure_ascii=False)}
+                        if item not in evidence:
+                            evidence.append(item)
+            if call.name == "search_knowledge_base" and not call.error:
+                payload = call.response
+                for key in ("results", "sources", "evidence", "documents", "chunks", "citations"):
+                    for item in payload.get(key, []) if isinstance(payload.get(key), list) else []:
+                        if not isinstance(item, dict):
+                            continue
+                        source = item.get("source") or item.get("source_url")
+                        text = item.get("text") or item.get("snippet") or item.get("content")
+                        if isinstance(source, str) and source.strip() and isinstance(text, str) and text.strip():
+                            normalized = {**item, "source": source, "text": text}
+                            if normalized not in evidence:
+                                evidence.append(normalized)
+        self.validation = {"kind": "react", "checks": checks, "evidence": evidence}
+
 
 
 class ReActExecutor:
@@ -55,50 +108,89 @@ class ReActExecutor:
 
     def __init__(
         self,
-        llm: LLMClient,
+        llm: ModelClient,
         *,
+        tools: ToolExecutor,
+        history_builder,
         max_rounds: Optional[int] = None,
         system_prompt: Optional[str] = None,
     ) -> None:
         self.llm = llm
         self.max_rounds = settings.react_max_rounds if max_rounds is None else max_rounds
         self.system_prompt = system_prompt
-        load_builtin_tools()  # idempotent — populates TOOLS_REGISTRY
-        self._tools_schema = get_openai_tools_schema()
+        self.tools = tools
+        self.history_builder = history_builder
+        # Keep low-level functions registered for callers; model-facing financial
+        # execution uses the workflow so baseline selection cannot drift between calls.
+        self._tools_schema = [
+            tool for tool in self.tools.schemas()
+            if tool["function"]["name"] not in {"get_financials", "calculate_metrics"}
+        ]
+        self._allowed_tools = {tool["function"]["name"] for tool in self._tools_schema}
         logger.info(
             "ReActExecutor ready: max_rounds=%d, tools=%s",
             self.max_rounds, [t["function"]["name"] for t in self._tools_schema],
         )
 
-    def run(self, user_query: str) -> ReActResult:
+    def run(self, user_query: str, *, history: list[dict] | None = None, use_rag: bool = True,
+            memory_context: str = '') -> ReActResult:
+        system_prompt = self.system_prompt if self.system_prompt is not None else settings.react_system_prompt
+        skills = load_skill_instructions()
+        if skills:
+            system_prompt += "\n\n" + skills
         messages: List[Dict[str, Any]] = [
-            {"role": "system", "content": self.system_prompt or settings.react_system_prompt},
-            {"role": "user", "content": user_query},
+            {"role": "system", "content": system_prompt},
         ]
+        messages.extend(self.history_builder(history))
+        if memory_context:
+            messages.append({'role': 'user', 'content': '用户记忆与历史研究参考（默认偏好、本次明确要求优先；档案不代表最新事实）：\n' + memory_context})
+        messages.append({"role": "user", "content": user_query})
         tool_traces: List[ToolCallTrace] = []
         artifacts: List[Dict[str, Any]] = []
         debug_lines: List[str] = []
+        pdf_requested = _pdf_requested(user_query)
 
         for round_idx in range(self.max_rounds):
+            tools_schema = deepcopy(self._tools_schema)
+            if not use_rag:
+                tools_schema = [tool for tool in tools_schema if tool["function"]["name"] != "search_knowledge_base"]
+            if not pdf_requested:
+                tools_schema = [tool for tool in tools_schema if tool["function"]["name"] != "generate_pdf"]
+            elif any(trace.name == "analyze_financials" and not trace.error for trace in tool_traces):
+                for tool in tools_schema:
+                    if tool["function"]["name"] == "generate_pdf":
+                        tool["function"]["description"] = (
+                            "Export the completed financial analysis and retrieved evidence to PDF. "
+                            "Supply only a title and optional filename; the executor supplies all sections."
+                        )
+                        tool["function"]["parameters"] = {
+                            "type": "object", "properties": {
+                                "title": {"type": "string"}, "filename": {"type": "string"},
+                            }, "required": ["title"], "additionalProperties": False,
+                        }
             logger.info("ReAct round %d/%d", round_idx + 1, self.max_rounds)
             try:
                 assistant_msg = self.llm.generate_with_tools(
                     messages=messages,
-                    tools=self._tools_schema,
+                    tools=tools_schema,
                 )
             except NotImplementedError as e:
                 logger.error("ReAct: provider does not support tool calling: %s", e)
                 return ReActResult(
-                    answer=f"[ReAct 不可用] {e}",
-                    rounds=round_idx,
-                    debug_trace="provider does not support tool calling",
+                    answer="\n\n".join(filter(None, (compose_financial_answer(tool_traces), f"[ReAct 不可用] {e}"))),
+                    rounds=round_idx, error=str(e),
+                    tool_calls=tool_traces, artifacts=artifacts,
+                    debug_trace="\n".join(debug_lines + ["provider does not support tool calling"]),
                 )
+            except RunControlError:
+                raise
             except Exception as e:  # noqa: BLE001
                 logger.exception("ReAct: LLM call failed")
                 return ReActResult(
-                    answer=f"[LLM 调用失败] {e}",
-                    rounds=round_idx,
-                    debug_trace=f"llm error: {e}",
+                    answer="\n\n".join(filter(None, (compose_financial_answer(tool_traces), f"[LLM 调用失败] {e}"))),
+                    rounds=round_idx, error=str(e),
+                    tool_calls=tool_traces, artifacts=artifacts,
+                    debug_trace="\n".join(debug_lines + [f"llm error: {e}"]),
                 )
 
             # Append assistant message (drop None fields so the SDK is happy)
@@ -108,6 +200,9 @@ class ReActExecutor:
             if not tool_calls:
                 # Final answer reached
                 final_content = assistant_msg.get("content") or ""
+                financial_content = compose_financial_answer(tool_traces)
+                if financial_content is not None:
+                    final_content = financial_content
                 debug_lines.append(f"Round {round_idx + 1}: final answer ({len(final_content)} chars)")
                 return ReActResult(
                     answer=final_content,
@@ -121,7 +216,12 @@ class ReActExecutor:
             debug_lines.append(
                 f"Round {round_idx + 1}: {len(tool_calls)} tool call(s)"
             )
-            for tc in tool_calls:
+            # Gather evidence before PDF generation even if the model requests
+            # dependent operations in the opposite order in the same batch.
+            ordered_calls = sorted(tool_calls, key=lambda call: {
+                "analyze_financials": 0, "generate_pdf": 2,
+            }.get(call["function"]["name"], 1))
+            for tc in ordered_calls:
                 tc_id = tc["id"]
                 fn_name = tc["function"]["name"]
                 arg_str = tc["function"]["arguments"] or "{}"
@@ -137,14 +237,24 @@ class ReActExecutor:
                     parse_error = f"argument JSON parse error: {e}"
 
                 # Dispatch
-                if parse_error:
+                if fn_name == "generate_pdf" and not pdf_requested:
+                    response = {"error": "用户未要求 PDF 或报告导出，请直接回答问题"}
+                elif fn_name == "search_knowledge_base" and not use_rag:
+                    response = {"error": "本次请求关闭了知识库检索"}
+                elif parse_error:
                     response = {"error": parse_error}
                 else:
-                    tool = get_tool(fn_name)
-                    if tool is None:
+                    if fn_name not in self._allowed_tools:
                         response = {"error": f"Unknown tool: {fn_name}"}
                     else:
-                        response = tool.execute(**args)
+                        try:
+                            if fn_name == "generate_pdf":
+                                sections = financial_pdf_sections(tool_traces)
+                                if sections is not None:
+                                    args = {**args, "sections": sections}
+                            response = self.tools.execute(fn_name, args)
+                        except ValueError as exc:
+                            response = {"error": str(exc)}
 
                 tool_traces.append(ToolCallTrace(
                     name=fn_name,
@@ -152,6 +262,12 @@ class ReActExecutor:
                     response=response,
                     error=parse_error or response.get("error"),
                 ))
+                if fn_name == "analyze_financials" and not response.get("error"):
+                    for step in response.get("steps", []):
+                        tool_traces.append(ToolCallTrace(
+                            name=step["name"], arguments=step["arguments"],
+                            response=step["response"], error=step.get("error"),
+                        ))
 
                 # Side effect: collect artifacts for the API layer
                 if fn_name == "generate_pdf" and "file_path" in response:
@@ -165,12 +281,27 @@ class ReActExecutor:
                     f"  - {fn_name}({_brief_args(args)}) "
                     f"→ {'ERR' if 'error' in response else 'OK'}"
                 )
+                if fn_name == "analyze_financials" and not response.get("error"):
+                    for step in response.get("steps", []):
+                        debug_lines.append(f"    - {step['name']}({_brief_args(step['arguments'])}) → OK")
+
+                model_response = response
+                project_result = getattr(self.tools, "project_result", None)
+                if callable(project_result):
+                    model_response = project_result(fn_name, args, response)
+                elif fn_name == "analyze_financials" and not response.get("error"):
+                    # The workflow already owns evidence, calculations and PDF
+                    # sections; the model only needs the answer to choose follow-up tools.
+                    model_response = {key: response[key] for key in ("answer", "dataset_id", "ticker", "as_of") if key in response}
+                    if pdf_requested:
+                        model_response["pdf_sections_available"] = bool(response.get("sections"))
+                        model_response["pdf_instruction"] = "生成 PDF 时仅传 title；正文由执行器填入，无需抄写 sections。"
 
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tc_id,
                     "name": fn_name,
-                    "content": json.dumps(response, ensure_ascii=False),
+                    "content": json.dumps(model_response, ensure_ascii=False),
                 })
 
         # Hit the round budget — return what we have
@@ -181,7 +312,8 @@ class ReActExecutor:
                 last_content = m["content"]
                 break
         return ReActResult(
-            answer=last_content or "（达到最大工具调用轮数，未能给出最终回答）",
+            answer=(compose_financial_answer(tool_traces) or last_content
+                    or "（达到最大工具调用轮数，未能给出最终回答）"),
             rounds=self.max_rounds,
             tool_calls=tool_traces,
             artifacts=artifacts,
@@ -194,3 +326,21 @@ def _brief_args(args: Dict[str, Any], max_len: int = 60) -> str:
     """Compact arg preview for logs."""
     s = json.dumps(args, ensure_ascii=False)
     return s if len(s) <= max_len else s[: max_len - 3] + "..."
+
+
+def _pdf_requested(query: str) -> bool:
+    """Expose file export only for an explicit request in the user's own text."""
+    negative = (
+        r"(?:不要|不需要|无需|不用|不必)\s*(?:生成|导出|制作|提供)?\s*(?:pdf|报告|简报|文件)"
+        r"|(?:不要|不需要|无需|不用|不必)\s*导出"
+        r"|\b(?:no|without)\s+(?:a\s+)?pdf\b"
+        r"|\b(?:do not|don't)\s+export\b"
+        r"|\b(?:do not|don't)\s+(?:generate|create|export|produce)\b.{0,30}\b(?:pdf|report|brief)\b"
+    )
+    if re.search(negative, query, re.IGNORECASE):
+        return False
+    return bool(re.search(
+        r"(?<![A-Za-z])pdf(?![A-Za-z])|导出|(?:生成|制作|输出|写|整理).{0,20}(?:报告|简报)"
+        r"|\b(?:create|generate|export|write|produce)\b.{0,40}\b(?:report|brief)\b",
+        query, re.IGNORECASE,
+    ))

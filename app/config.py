@@ -149,12 +149,34 @@ class Settings(BaseModel):
     # Agent and context / Agent 与上下文
     planner_enabled: bool
     react_max_rounds: int = Field(gt=0)
+    react_skill_files: list[str]
+    # Intent routing / 意图识别
+    intent_router_enabled: bool
+    typesafe_api_key: str = Field(repr=False)
+    typesafe_api_url: str
+    typesafe_model: str = Field(min_length=1)
+    typesafe_timeout_seconds: float = Field(gt=0)
+    intent_probability_threshold: float = Field(gt=0.5, le=1)
+    intent_applicability_threshold: float = Field(gt=0.5, le=1)
+    intent_non_applicable_threshold: float = Field(ge=0, lt=0.5)
+    intent_history_messages: int = Field(ge=0, le=50)
+    intent_history_chars: int = Field(gt=0)
+    intent_skill_files: list[str]
+    intent_classification_instructions: str = Field(min_length=1)
+    intent_applicability_instructions: str = Field(min_length=1)
+    intent_fallback_system_prompt: str = Field(min_length=1)
+    structured_llm_timeout_seconds: float = Field(gt=0)
+    structured_llm_max_tokens: int = Field(gt=0)
+    workflow_parameter_prompt: str = Field(min_length=1)
+    workflow_max_companies: int = Field(ge=1, le=10)
+    workflow_max_searches: int = Field(ge=1, le=10)
+    workflow_default_years: int = Field(ge=1, le=10)
     context_window_tokens: int = Field(gt=0)
     token_budget_evidence_ratio: float = Field(ge=0, le=1)
     token_budget_history_ratio: float = Field(ge=0, le=1)
     tokenizer_model_name: str = Field(min_length=1)
     token_estimate_chars_per_token: int = Field(gt=0)
-    token_output_reserve: int = Field(ge=0)
+    token_output_reserve_ratio: float = Field(gt=0, lt=1)
     token_query_overhead: int = Field(ge=0)
     token_evidence_header_overhead: int = Field(ge=0)
     token_min_evidence_tokens: int = Field(ge=0)
@@ -162,6 +184,58 @@ class Settings(BaseModel):
     history_summary_chars: int = Field(gt=0)
 
     # Memory / 记忆
+    memory_context_ratio: float = Field(gt=0, lt=1)
+    memory_compaction_trigger_ratio: float = Field(gt=0, lt=1)
+    memory_compaction_target_ratio: float = Field(gt=0, lt=1)
+    memory_recent_ratio: float = Field(gt=0, lt=1)
+    memory_summary_ratio: float = Field(gt=0, lt=1)
+    memory_compaction_input_ratio: float = Field(gt=0, lt=1)
+    memory_compaction_max_passes: int = Field(ge=1, le=100)
+    memory_fixed_reserve_ratio: float = Field(ge=0, lt=1)
+    memory_tool_inline_ratio: float = Field(gt=0, lt=1)
+    memory_lookup_ratio: float = Field(gt=0, lt=1)
+    memory_history_page_size: int = Field(ge=1, le=100)
+    memory_compaction_system_prompt: str = Field(min_length=1)
+    memory_profile_extraction_ratio: float = Field(gt=0, lt=1)
+    memory_profile_context_ratio: float = Field(gt=0, lt=1)
+    memory_profile_max_candidates: int = Field(ge=1, le=20)
+    memory_profile_system_prompt: str = Field(min_length=1)
+    memory_archive_context_ratio: float = Field(gt=0, lt=1)
+    memory_archive_search_limit: int = Field(ge=1, le=100)
+    memory_archive_query_pattern: str = Field(min_length=1)
+    memory_temporal_enabled: bool
+    memory_time_blend: float = Field(ge=0, le=1)
+    memory_direction_half_life_days: float = Field(gt=0)
+    memory_archive_half_life_days: float = Field(gt=0)
+    memory_legacy_half_life_days: float = Field(gt=0)
+    memory_scope_idle_seconds: float = Field(gt=0)
+    memory_historical_query_pattern: str = Field(min_length=1)
+    # Canonical Wiki and background consolidation / Wiki 与后台沉淀
+    memory_wiki_enabled: bool
+    memory_wiki_root: str = Field(min_length=1)
+    memory_wiki_index_path: str = Field(min_length=1)
+    memory_auto_learning_enabled: bool
+    memory_job_debounce_seconds: float = Field(ge=0)
+    memory_job_max_wait_seconds: float = Field(gt=0)
+    memory_worker_poll_seconds: float = Field(gt=0)
+    memory_job_lease_seconds: float = Field(gt=0)
+    memory_job_max_attempts: int = Field(ge=1, le=20)
+    memory_job_retry_seconds: list[int]
+    memory_job_batch_limit: int = Field(ge=1, le=20)
+    memory_worker_timeout_seconds: float = Field(gt=0)
+    memory_model_name: str
+    memory_model_context_window_tokens: int = Field(ge=0)
+    memory_workflow_guidance_prompt: str = Field(min_length=1)
+    memory_consolidation_system_prompt: str = Field(min_length=1)
+    memory_consolidation_input_ratio: float = Field(gt=0, lt=1)
+    memory_consolidation_output_ratio: float = Field(gt=0, lt=1)
+    memory_consolidation_max_candidates: int = Field(ge=1, le=100)
+    memory_inference_window_days: float = Field(gt=0)
+    memory_inference_min_messages: int = Field(ge=2)
+    memory_inference_min_tasks: int = Field(ge=2)
+    memory_inference_support_ratio: float = Field(gt=0, le=1)
+    memory_experience_min_outcomes: int = Field(ge=2)
+    memory_ui_poll_seconds: float = Field(gt=0)
     redis_url: str
     short_term_max_rounds: int = Field(gt=0)
     short_term_keep_rounds: int = Field(ge=0)
@@ -206,6 +280,13 @@ class Settings(BaseModel):
     financial_default_metrics: list[str]
     financial_calculation_default_metrics: list[str]
 
+    # Harness execution limits / 运行边界
+    harness_max_calls: int = Field(ge=1)
+    harness_run_timeout_seconds: float = Field(gt=0)
+    harness_repair_max_rounds: int = Field(ge=0, le=3)
+    harness_acceptance_input_ratio: float = Field(gt=0, lt=1)
+    harness_acceptance_system_prompt: str = Field(min_length=1)
+
     # PDF export / PDF 导出
     pdf_exports_dir: str = Field(min_length=1)
     pdf_font_name: str = Field(min_length=1)
@@ -222,14 +303,27 @@ class Settings(BaseModel):
     rag_answer_instructions: str = Field(min_length=1)
     @model_validator(mode="after")
     def validate_runtime(self):
+        import re
+        try:
+            re.compile(self.memory_historical_query_pattern)
+        except re.error:
+            raise ValueError("MEMORY_HISTORICAL_QUERY_PATTERN must be a valid regular expression") from None
         if self.chunk_overlap >= self.chunk_size or self.min_chunk_size > self.chunk_size:
             raise ValueError("CHUNK_OVERLAP must be smaller than CHUNK_SIZE; MIN_CHUNK_SIZE must not exceed CHUNK_SIZE")
         if self.short_term_keep_rounds > self.short_term_max_rounds:
             raise ValueError("SHORT_TERM_KEEP_ROUNDS must not exceed SHORT_TERM_MAX_ROUNDS")
         if self.token_budget_evidence_ratio + self.token_budget_history_ratio > 1:
             raise ValueError("TOKEN_BUDGET_EVIDENCE_RATIO + TOKEN_BUDGET_HISTORY_RATIO must not exceed 1")
-        if self.token_output_reserve >= self.context_window_tokens:
-            raise ValueError("TOKEN_OUTPUT_RESERVE must be smaller than CONTEXT_WINDOW_TOKENS")
+        if max(self.llm_max_tokens, self.structured_llm_max_tokens) >= self.context_window_tokens:
+            raise ValueError("LLM_MAX_TOKENS and STRUCTURED_LLM_MAX_TOKENS must be smaller than CONTEXT_WINDOW_TOKENS")
+        if self.token_output_reserve_ratio + self.memory_fixed_reserve_ratio >= 1:
+            raise ValueError("Output and fixed reserve ratios must leave input space")
+        if not self.memory_recent_ratio < self.memory_compaction_target_ratio < self.memory_compaction_trigger_ratio:
+            raise ValueError("MEMORY_RECENT_RATIO < MEMORY_COMPACTION_TARGET_RATIO < MEMORY_COMPACTION_TRIGGER_RATIO is required")
+        if self.memory_summary_ratio + self.memory_recent_ratio >= self.memory_compaction_target_ratio:
+            raise ValueError("MEMORY_SUMMARY_RATIO + MEMORY_RECENT_RATIO must be smaller than MEMORY_COMPACTION_TARGET_RATIO")
+        if self.memory_lookup_ratio > self.memory_tool_inline_ratio:
+            raise ValueError("MEMORY_LOOKUP_RATIO must not exceed MEMORY_TOOL_INLINE_RATIO")
         if self.memory_confidence_weight + self.memory_importance_weight + self.memory_recency_weight <= 0:
             raise ValueError("At least one MEMORY_*_WEIGHT must be positive")
         for name in ("llm_base_url", "api_base_url"):
@@ -239,6 +333,11 @@ class Settings(BaseModel):
             _http_url(value, name.upper(), optional=True)
         for value in self.llm_provider_base_urls.values():
             _http_url(value, "LLM_PROVIDER_BASE_URLS")
+        _http_url(self.typesafe_api_url, "TYPESAFE_API_URL")
+        if urlsplit(self.typesafe_api_url).scheme != "https":
+            raise ValueError("TYPESAFE_API_URL must use HTTPS")
+        if not self.intent_skill_files or len(self.intent_skill_files) != len(set(self.intent_skill_files)):
+            raise ValueError("INTENT_SKILL_FILES must contain unique skill paths")
         for name in ("sec_tickers_url", "sec_company_facts_url_template", "alphavantage_api_url"):
             _http_url(getattr(self, name), name.upper())
         _template(self.sec_company_facts_url_template, "SEC_COMPANY_FACTS_URL_TEMPLATE", "cik")

@@ -1,0 +1,10 @@
+{
+  "marked": {
+    "version": "18.1.3",
+    "source": "https://registry.npmjs.org/marked/-/marked-18.1.3.tgz"
+  },
+  "dompurify": {
+    "version": "3.4.17",
+    "source": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz"
+  }
+}

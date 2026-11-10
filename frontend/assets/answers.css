@@ -1,0 +1,72 @@
+/* Reading layout shared by new answers and conversation history. */
+.container { width: min(1240px, 100%); height: min(920px, 94vh); grid-template-columns: 220px minmax(0, 1fr); }
+.main-col, .row, .bubble, .answer-section, #queryInput { min-width: 0; }
+#chat { gap: 24px; padding: 28px; scroll-behavior: smooth; }
+.row.ai { width: 100%; }
+.row.ai .bubble { width: 100%; max-width: 100%; padding: 24px 26px; background: #fff; border: 1px solid #e5e9f0; border-radius: 16px; box-shadow: 0 3px 12px #1f293705; white-space: normal; }
+.row.user .bubble { max-width: 86%; padding: 12px 16px; line-height: 1.6; box-shadow: none; }
+.answer-section { margin: 0; }
+.answer-section .answer-label { margin-bottom: 10px; color: #7b8494; font-size: 10px; letter-spacing: 1.3px; font-weight: 600; }
+.answer-section .answer-text { white-space: normal; overflow-wrap: anywhere; word-break: normal; color: #344054; font-size: 14px; line-height: 1.75; }
+.answer-text > :first-child { margin-top: 0; }
+.answer-text > :last-child { margin-bottom: 0; }
+.answer-text h1, .answer-text h2 { margin: 28px 0 12px; font-size: 23px; line-height: 1.35; letter-spacing: -.5px; color: #172338; }
+.answer-text h3 { margin: 20px 0 10px; font-size: 15px; color: #172338; }
+.answer-text h4, .answer-text h5, .answer-text h6 { margin: 20px 0 8px; color: #172338; font-size: 14px; }
+.answer-text p { margin: 10px 0; }
+.answer-text ul, .answer-text ol { padding-left: 23px; margin: 12px 0; }
+.answer-text li { margin: 5px 0; }
+.answer-text blockquote { margin: 16px 0; padding: 3px 14px; border-left: 3px solid #aab9e8; color: #667085; background: #f8faff; border-radius: 0 6px 6px 0; }
+.answer-text a { color: #4264bf; text-decoration: none; border-bottom: 1px solid #c4cfeb; }
+.answer-text a:hover { color: #243e87; border-bottom-color: currentColor; }
+.answer-text code { background: #f1f4f8; border: 1px solid #e7ebf1; border-radius: 4px; padding: 2px 5px; font-size: .87em; }
+.answer-text pre { overflow-x: auto; padding: 16px; background: #f6f8fb; border: 1px solid #e5e9f0; border-radius: 10px; line-height: 1.6; }
+.answer-text pre code { border: 0; padding: 0; background: none; white-space: pre; overflow-wrap: normal; }
+.answer-text hr { border: 0; border-top: 1px solid #e5e9f0; margin: 24px 0; }
+.table-scroll { max-width: 100%; overflow-x: auto; margin: 10px 0 16px; border: 1px solid #e2e8f0; border-radius: 10px; }
+.table-scroll:focus-visible { outline: 2px solid #5b7cfa; outline-offset: 3px; }
+.answer-text table { border-collapse: collapse; width: 100%; font-size: 13px; line-height: 1.55; font-variant-numeric: tabular-nums; }
+.answer-text th { background: #f6f8fc; color: #6c778a; font-weight: 600; font-size: 12px; white-space: nowrap; }
+.answer-text th, .answer-text td { padding: 10px 14px; text-align: right; border-bottom: 1px solid #e9edf3; vertical-align: top; }
+.answer-text th:first-child, .answer-text td:first-child { text-align: left; font-weight: 500; color: #344054; min-width: 130px; }
+.answer-text td { white-space: nowrap; }
+.answer-text tr:last-child td { border-bottom: 0; }
+.answer-text tbody tr:hover { background: #fafbfe; }
+.answer-text details { margin: 18px 0; padding: 0 16px; border: 1px solid #e3e8f0; border-radius: 10px; background: #fafbfd; }
+.answer-text summary { padding: 13px 0; color: #52617a; cursor: pointer; font-size: 13px; font-weight: 600; }
+.answer-text details[open] { padding-bottom: 14px; }
+.answer-text details[open] > summary { border-bottom: 1px solid #e7ebf2; margin-bottom: 14px; }
+.answer-text details .table-scroll { background: #fff; }
+.answer-text details td { white-space: normal; min-width: 140px; }
+.answer-text details td code { overflow-wrap: anywhere; }
+.cite-badge { border: 0; font: inherit; font-size: 10px; line-height: 1.5; padding: 1px 5px; vertical-align: super; }
+.citations-section, .evidence-section { margin-top: 20px; }
+.cite-item.is-highlighted { background: #fff4ce; border-radius: 6px; }
+.debug-panel { margin: 20px 0 0; border-color: #e5e9f0; background: #fafbfd; }
+.debug-panel summary { color: #7b8494; }
+.debug-panel .trace-body { border-color: #e5e9f0; background: #fafbfd; color: #667085; }
+.time-badge { float: right; margin: 0 0 8px 12px; font-variant-numeric: tabular-nums; }
+@media (max-width: 850px) {
+  body { padding: 8px; }
+  .container { height: 97vh; grid-template-columns: 180px minmax(0, 1fr); border-radius: 16px; }
+  #chat { padding: 16px; }
+  .row.ai .bubble { padding: 18px; }
+}
+@media (max-width: 600px) {
+  body { padding: 0; }
+  .container { height: 100dvh; border: 0; border-radius: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .sidebar { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); max-height: 60px; }
+  .sidebar-header { padding: 10px; border-bottom: 0; flex-shrink: 0; }
+  .new-chat-btn { width: auto; }
+  .session-list { display: flex; padding: 8px 0; overflow-x: auto; }
+  .session-group-label { display: none; }
+  .session-item { min-width: 150px; max-width: 180px; }
+  .header { padding: 12px 16px; }
+  .header h1 { font-size: 19px; }
+  .logoWrap { width: 34px; height: 34px; }
+  .toolbar { padding: 8px 12px; }
+  #chat { padding: 12px; gap: 16px; }
+  .row.ai .bubble { padding: 16px; border-radius: 12px; }
+  .answer-text h1, .answer-text h2 { font-size: 21px; }
+  .footer { padding: 10px; }
+}

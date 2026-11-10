@@ -32,19 +32,12 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
-from app.agent.context_builder import (
-    RAGResult,
-    Citation,
-    build_final_context,
-    filter_retrieved_docs,
-    parse_llm_response,
-    count_tokens,
-)
+from app.contracts.evidence import RAGResult, Citation
+from app.contracts import ModelClient
+from app.agent.response_parser import parse_llm_response
 from app.agent.verifier import Verifier
 from app.agent.refine import Refiner
 from app.config import settings
-from app.llm.client import LLMClient
-from app.rag.knowledge_base import KnowledgeBase
 
 logger = logging.getLogger(__name__)
 
@@ -57,11 +50,14 @@ class RAGAgent:
 
     def __init__(
         self,
-        knowledge_base: KnowledgeBase,
-        llm_client: LLMClient,
+        knowledge_base,
+        llm_client: ModelClient,
+        *, context_builder, filter_docs,
     ) -> None:
         self.knowledge_base = knowledge_base
         self.llm = llm_client
+        self.context_builder = context_builder
+        self.filter_docs = filter_docs
         self.verifier = Verifier()
         self.refiner = Refiner()
 
@@ -74,6 +70,7 @@ class RAGAgent:
         score_threshold: Optional[float] = None,
         max_docs: Optional[int] = None,
         exclude_chunk_ids: Optional[set] = None,
+        max_refine_rounds: Optional[int] = None,
     ) -> RAGResult:
         """Execute the full RAG pipeline with verification and refinement.
 
@@ -91,7 +88,7 @@ class RAGAgent:
         """
         score_threshold = settings.rag_score_threshold if score_threshold is None else score_threshold
         max_docs = settings.rag_max_docs if max_docs is None else max_docs
-        max_refine_rounds = settings.rag_max_refine_rounds
+        max_refine_rounds = settings.rag_max_refine_rounds if max_refine_rounds is None else max_refine_rounds
         current_query = query
         current_top_k = max_docs
         _exclude = exclude_chunk_ids or set()
@@ -118,7 +115,7 @@ class RAGAgent:
                 )
 
             # --- Score filter ---
-            filtered = filter_retrieved_docs(
+            filtered = self.filter_docs(
                 candidates,
                 score_threshold=score_threshold,
                 max_docs=current_top_k,
@@ -131,7 +128,7 @@ class RAGAgent:
             )
 
             # --- Token Budget context assembly ---
-            final_context = build_final_context(
+            final_context = self.context_builder(
                 query=current_query,
                 evidence_texts=evidence_texts,
                 long_term_memory=long_term_memory if not is_refine else "",
@@ -179,6 +176,23 @@ class RAGAgent:
                 draft_answer=final_answer,
             )
 
+            # Lexical overlap is a diagnostic, never proof of semantic coverage.
+            raw_evidence = [dict(chunk.metadata, text=chunk.text, chunk_id=chunk.chunk_id)
+                            for chunk, _ in filtered]
+            result.validation = {
+                "kind": "rag", "requirements": [query], "evidence": raw_evidence,
+                "verification": verification,
+                "checks": [
+                    {"id": "rag.evidence", "label": "检索证据", "requirement": query, "required": True,
+                     "status": "passed" if raw_evidence else "failed",
+                     "reason": "已保留原始检索文本" if raw_evidence else "未检索到可用证据",
+                     "repairable": not bool(raw_evidence)},
+                    {"id": "rag.verification", "label": query, "requirement": query, "required": False,
+                     "status": "unverified" if verification.get("pass") else "failed",
+                     "reason": "词项重合启发式检查，仍需语义复核。 " + verification.get("suggestion", ""),
+                     "repairable": bool(verification.get("missing_points"))},
+                ],
+            }
             passed = verification.get("pass", False)
             logger.info(
                 "RAG Agent verify (round %d): pass=%s, consistency=%.2f, coverage=%.2f",

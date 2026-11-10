@@ -32,9 +32,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.config import settings
-from app.ingest import state
-from app.ingest.av_adapter import fetch_news
-from app.ingest.edgar_adapter import fetch_filings
+from app.runtime.ingest import state
+from app.runtime.ingest.av_adapter import fetch_news
+from app.runtime.ingest.edgar_adapter import fetch_filings
 
 
 def run_fetch_edgar(backfill_days: int) -> int:

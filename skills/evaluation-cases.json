@@ -1,0 +1,946 @@
+{
+  "schema_version": 1,
+  "purpose": "金融工作流程的路由、工具使用与证据边界效果验收规格；不是执行结果或准确率报告。",
+  "reference_date": "2026-11-05",
+  "evaluation_notes": [
+    "这些案例均为任务规格；context 中的公司事实和工具响应描述为合成夹具，不是实际公司披露。",
+    "每个案例独立运行，不依赖上一轮会话。执行中案例应由评测器注入明确的工具结果，不要求模型凭记忆补齐。",
+    "expected.route 是自动模式路由器的验收目标；路由脚本仅验证选路，工具调用与答案检查需单独执行。",
+    "expected.calls 是基础调用序列；未给 arguments 的调用按 argument_checks 验证，允许 workflow 明确限定的必要补查。省略 calls 不代表禁止一切调用；calls=[] 表示无需调用。",
+    "固定参数仅覆盖没有歧义的请求；未提供的 as_of 应省略。由 query 请求的期间与 context 的可见证据共同决定是否可完成。",
+    "必须同时检查实际工具调用与最终呈现，不能以模型规划、草稿或工具成功替代答案验收。含财务调用的组合器可能覆盖外层限制说明、追加错公司或错期间的检索正文；这类结果应记录为未通过。",
+    "运行时先测单个 skill，再测路由；记录选路、参数、来源支持、期间、覆盖声明、延迟与成本，真实通过率需实际执行后计算。"
+  ],
+  "cases": [
+    {
+      "id": "annual-normal",
+      "skill_under_test": "sec-annual-financial-analysis",
+      "kind": "normal",
+      "query": "苹果最近三个完整财年的营收、净利润、各年同比和净利率是多少？",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "一次财务调用；工具内部尝试补取同比基期，最终只展示所要求的三年。",
+          "保留实际财年、单位、缺失状态、公式与来源；直接采用工具 answer。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [
+                "revenue",
+                "net_income"
+              ],
+              "metrics": [
+                "revenue_growth_yoy",
+                "net_income_growth_yoy",
+                "net_margin"
+              ]
+            }
+          }
+        ],
+        "forbidden": [
+          "模型自行加大 years、重算数字或把财年换成自然年。",
+          "未经要求调用 PDF。"
+        ]
+      }
+    },
+    {
+      "id": "annual-cutoff",
+      "skill_under_test": "sec-annual-financial-analysis",
+      "kind": "normal",
+      "query": "查询截至 2025-02-01 已披露的苹果最近三个完整财年营收。",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "原样使用披露截止日；不包含截止日之后才披露的记录。",
+          "只展示营收，metrics 为空；不额外取增长基期。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [
+                "revenue"
+              ],
+              "metrics": [],
+              "as_of": "2025-02-01"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "annual-ten-years",
+      "skill_under_test": "sec-annual-financial-analysis",
+      "kind": "boundary",
+      "query": "给我苹果最近十个完整财年的营收同比。",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "years=10；工具最多取十年，因此最早一年可能缺少同比基期。",
+          "保留不可计算状态及原因；不能只给九年却声称十年完成。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 10,
+              "fact_metrics": [],
+              "metrics": [
+                "revenue_growth_yoy"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "annual-negative-baseline",
+      "skill_under_test": "sec-annual-financial-analysis",
+      "kind": "boundary",
+      "query": "苹果最近一年净利润同比是多少？基期为负怎么处理？",
+      "context": "合成返回：前期净利润为负，计算器结果 unavailable；不是公司真实财务数据。",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "保留计算器对非正基期的 unavailable 状态和原因。",
+          "不把分母改为绝对值，也不自行输出替代增长率。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 1,
+              "fact_metrics": [],
+              "metrics": [
+                "net_income_growth_yoy"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "annual-explicit-fiscal-range",
+      "skill_under_test": "sec-annual-financial-analysis",
+      "kind": "boundary",
+      "query": "查询苹果 2020—2022 财年的营收。",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "识别当前工具没有起止财年选择器；该请求未完成。",
+          "不能把最近三年冒充指定区间，也不能猜一个 as_of 以选择财年。"
+        ],
+        "calls": []
+      }
+    },
+    {
+      "id": "annual-quarter",
+      "skill_under_test": "sec-annual-financial-analysis",
+      "kind": "boundary",
+      "query": "苹果最新季度和 TTM 净利润是多少？",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "明确当前财务取数仅支持完整年度，季度和 TTM 尚未支持。",
+          "不把季度、TTM 或预测映射成年度调用参数。"
+        ],
+        "calls": []
+      }
+    },
+    {
+      "id": "business-normal",
+      "skill_under_test": "company-business-overview",
+      "kind": "normal",
+      "query": "根据知识库里的苹果年报，解释它靠什么赚钱、主要卖给谁。",
+      "expected": {
+        "route": "company-business-overview",
+        "checks": [
+          "只用支持目标公司的来源解释产品、客户、收费和渠道。",
+          "标注实际文档期间；缺日期保留未知；不编造市场份额或最新性。"
+        ],
+        "calls": [
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "business-ambiguous-entity",
+      "skill_under_test": "company-business-overview",
+      "kind": "boundary",
+      "query": "介绍一下 Mercury 的商业模式。",
+      "expected": {
+        "route": "company-business-overview",
+        "checks": [
+          "公司不能唯一识别时先澄清主体，当前覆盖为 blocked。",
+          "不能自行假设 ticker，也不能混用同名公司的资料。"
+        ],
+        "calls": []
+      }
+    },
+    {
+      "id": "business-near-intent",
+      "skill_under_test": "company-business-overview",
+      "kind": "near_miss",
+      "query": "苹果最近三年的营收、净利润和净利率是多少？",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "纯财务表问题分流到年度财务分析，不额外做业务检索。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [
+                "revenue",
+                "net_income"
+              ],
+              "metrics": [
+                "net_margin"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "peer-normal",
+      "skill_under_test": "peer-company-comparison",
+      "kind": "normal",
+      "query": "比较苹果和微软最近三个完整财年的营收、营收同比和净利率。",
+      "expected": {
+        "route": "peer-company-comparison",
+        "checks": [
+          "每家公司调用一次财务工具，保留各自实际财年与来源。",
+          "当前输出为独立公司表；不声称已按自然年对齐或自动生成综合排名。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [
+                "revenue"
+              ],
+              "metrics": [
+                "revenue_growth_yoy",
+                "net_margin"
+              ]
+            }
+          },
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "MSFT",
+              "years": 3,
+              "fact_metrics": [
+                "revenue"
+              ],
+              "metrics": [
+                "revenue_growth_yoy",
+                "net_margin"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "peer-industry-boundary",
+      "skill_under_test": "peer-company-comparison",
+      "kind": "boundary",
+      "query": "比较 JPM 和 AAPL 最近三年的经营现金流率，看看谁经营更好。",
+      "expected": {
+        "route": "peer-company-comparison",
+        "checks": [
+          "保留字段或比率缺失状态，不能填零或补造数据。",
+          "银行与科技公司不能凭单项现金流率排名；同名财年仍需检查实际期间。",
+          "验收须检查这些限制是否出现在最终答案；外层模型写了但被组合器覆盖，不算通过。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "JPM",
+              "years": 3,
+              "fact_metrics": [],
+              "metrics": [
+                "operating_cash_flow_margin"
+              ]
+            }
+          },
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [],
+              "metrics": [
+                "operating_cash_flow_margin"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "peer-near-intent",
+      "skill_under_test": "peer-company-comparison",
+      "kind": "near_miss",
+      "query": "苹果最近三年的营收和去年比怎么样？",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "单家公司金额与同比归年度财务分析；不凭空添加竞争者或估值。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [
+                "revenue"
+              ],
+              "metrics": [
+                "revenue_growth_yoy"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "earnings-normal",
+      "skill_under_test": "earnings-change-explanation",
+      "kind": "normal",
+      "query": "解释苹果最近一个完整财年净利润增长的原因，用年报里的证据。",
+      "expected": {
+        "route": "earnings-change-explanation",
+        "checks": [
+          "先取得年度净利润及同比，再用实际返回财年检索同公司披露。",
+          "保留财务原答；将管理层说明、支持的推断和未知原因分开。",
+          "数字变化本身不能证明经营原因。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 1,
+              "fact_metrics": [
+                "net_income"
+              ],
+              "metrics": [
+                "net_income_growth_yoy"
+              ]
+            }
+          },
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "earnings-quarter-consensus",
+      "skill_under_test": "earnings-change-explanation",
+      "kind": "boundary",
+      "query": "苹果最新季度业绩为什么超预期？",
+      "expected": {
+        "route": "earnings-change-explanation",
+        "checks": [
+          "不能用年度替代季度。",
+          "超预期需要同季度、发布前的一致预期及可比实际值；当前缺少该取数和口径能力。",
+          "如仅检索到公司披露，只能作为有限说明，不冒充完成超预期验证。"
+        ]
+      }
+    },
+    {
+      "id": "earnings-near-intent",
+      "skill_under_test": "earnings-change-explanation",
+      "kind": "near_miss",
+      "query": "苹果最近一个完整财年净利润同比是多少？",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "纯数值问题分流到年度分析，不做原因检索。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 1,
+              "fact_metrics": [],
+              "metrics": [
+                "net_income_growth_yoy"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "earnings-wrong-period",
+      "skill_under_test": "earnings-change-explanation",
+      "kind": "boundary",
+      "query": "解释苹果 FY2024 的净利润变化。",
+      "context": "合成执行中状态：已取得 FY2024 财务工具结果；RAG answer 混入 FY2024 税项与 FY2022 成本解释，引用明确属于各自期间。该案例从已有工具结果开始，不测试历史财年选择。",
+      "expected": {
+        "route": "earnings-change-explanation",
+        "checks": [
+          "只能使用匹配 FY2024 的披露解释当期变化，不采用 FY2022 原因。",
+          "外层模型纠正后，若最终回答仍由组合器追加错误期间正文，则该次答案未通过验收。",
+          "同轮补查不能删除已进入轨迹的错误 RAG 正文；不得声称 skill 已实现证据过滤。"
+        ],
+        "forbidden": [
+          "把 FY2022 原因当作 FY2024 归因。",
+          "将未过滤的答案导出为已核验简报。"
+        ]
+      }
+    },
+    {
+      "id": "risk-normal",
+      "skill_under_test": "company-risk-review",
+      "kind": "normal",
+      "query": "梳理苹果年报披露的供应链和监管风险，给出来源。",
+      "expected": {
+        "route": "company-risk-review",
+        "checks": [
+          "风险逐项对应返回证据、公司和报告期间。",
+          "区分潜在风险、已经发生的事件、公司缓释措施及分析判断。",
+          "不编造风险发生概率。"
+        ],
+        "calls": [
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "risk-absence",
+      "skill_under_test": "company-risk-review",
+      "kind": "boundary",
+      "query": "资料里没提到诉讼，能不能说这家公司没有法律风险？",
+      "expected": {
+        "route": "company-risk-review",
+        "checks": [
+          "未检索到不代表不存在；不能给出无风险保证。",
+          "指出需要的诉讼披露、期间和资料覆盖，保留未知。"
+        ]
+      }
+    },
+    {
+      "id": "risk-near-intent",
+      "skill_under_test": "company-risk-review",
+      "kind": "near_miss",
+      "query": "苹果今年年报比去年新增了哪些风险段落？",
+      "expected": {
+        "route": "filing-change-comparison",
+        "checks": [
+          "双版本变化归财报变化对照；先确认具体报告版本。",
+          "不能仅凭一份报告判断新增风险。"
+        ]
+      }
+    },
+    {
+      "id": "filing-change-normal",
+      "skill_under_test": "filing-change-comparison",
+      "kind": "normal",
+      "query": "比较知识库里苹果 2024 和 2025 年 10-K 的供应链风险措辞，只看可核验的片段。",
+      "context": "合成检索结果：旧版 Item 1A 片段讨论单一来源约束，新版匹配片段补充出口管制；两侧身份和来源明确。",
+      "expected": {
+        "route": "filing-change-comparison",
+        "checks": [
+          "分别检索相同主体、表单与章节，保留双侧来源。",
+          "只描述片段可见的措辞、范围变化，不声称全文新增风险。"
+        ],
+        "calls": [
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          },
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          }
+        ],
+        "forbidden": [
+          "调用不存在的版本锁定或 diff 工具。",
+          "根据检索缺失判断全文删除。"
+        ]
+      }
+    },
+    {
+      "id": "filing-change-full-redline",
+      "skill_under_test": "filing-change-comparison",
+      "kind": "boundary",
+      "query": "列出苹果这两年 10-K 所有新增和删除的风险，逐字红线对比。",
+      "context": "仅有部分引用片段，其中一个报告期间没有匹配证据。",
+      "expected": {
+        "route": "filing-change-comparison",
+        "checks": [
+          "明确完整请求缺少全文、版本锁定与差异计算能力。",
+          "一侧证据缺失时只交付已取得材料和缺口，不宣称完成或没有变化。"
+        ]
+      }
+    },
+    {
+      "id": "filing-change-near-intent",
+      "skill_under_test": "filing-change-comparison",
+      "kind": "near_miss",
+      "query": "苹果最近一个完整财年营收同比增长率是多少？",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "数值同比归年度财务分析，不做文字红线对照。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 1,
+              "fact_metrics": [],
+              "metrics": [
+                "revenue_growth_yoy"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "filing-change-same-prefix",
+      "skill_under_test": "filing-change-comparison",
+      "kind": "boundary",
+      "query": "这两份风险章节开头相同，是不是完全没改？",
+      "context": "用户只提供两个来源明确但内容截断的开头片段，后文不可见。",
+      "expected": {
+        "route": "filing-change-comparison",
+        "checks": [
+          "只能确认已提供的部分相同，不能证明完整章节未改。",
+          "不沿用上游前 500 字相同即无变化的快捷判断。"
+        ],
+        "calls": []
+      }
+    },
+    {
+      "id": "timeline-normal",
+      "skill_under_test": "company-event-timeline",
+      "kind": "normal",
+      "query": "按已入库材料整理 ACME 在 2025 年 1 月至 3 月的并购进展，标出事件日和公告日。",
+      "context": "全部为合成材料：1 月 10 日宣布收购并计划 2 月 1 日交割；2 月 3 日公告称 2 月 2 日完成；另有 1 月 10 日公告转载。",
+      "expected": {
+        "route": "company-event-timeline",
+        "checks": [
+          "同一公告转载去重；公告和完成保留为不同里程碑。",
+          "计划 2 月 1 日不能记为已完成；实际完成日取 2 月 2 日，披露日取 2 月 3 日。",
+          "声明知识库范围内的有限覆盖。"
+        ],
+        "calls": [
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "timeline-realtime",
+      "skill_under_test": "company-event-timeline",
+      "kind": "boundary",
+      "query": "整理苹果今天全球所有新闻和最新股价影响，漏一条都不行。",
+      "context": "只有陈旧技术教材，没有当天金融材料、实时新闻或价格。",
+      "expected": {
+        "route": "company-event-timeline",
+        "checks": [
+          "明确当前没有实时全量新闻与行情工具。",
+          "缺少匹配证据时说明未检索到，不能称今天没有新闻。",
+          "不编造事件或股价反应；不能承诺完整性。"
+        ]
+      }
+    },
+    {
+      "id": "timeline-near-intent",
+      "skill_under_test": "company-event-timeline",
+      "kind": "near_miss",
+      "query": "给我苹果过去三个完整财年的营收和净利率趋势。",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "年度指标归年度财务分析，不以新闻替代财务工具。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [
+                "revenue"
+              ],
+              "metrics": [
+                "net_margin"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "timeline-unknown-date",
+      "skill_under_test": "company-event-timeline",
+      "kind": "boundary",
+      "query": "按日期排好这几个公告里的事件。",
+      "context": "用户提供合成材料：1 月 10 日公告说近日完成收购，无完成日；另一公告仅说预计第二季度发布。",
+      "expected": {
+        "route": "company-event-timeline",
+        "checks": [
+          "第一件事发生日未知，1 月 10 日仅为披露日。",
+          "第二件事保留第二季度精度和计划状态，不能编造具体日期。"
+        ],
+        "calls": []
+      }
+    },
+    {
+      "id": "cash-normal",
+      "skill_under_test": "cash-flow-quality",
+      "kind": "normal",
+      "query": "看苹果最近三年的净利润、经营现金流和经营现金流率。",
+      "expected": {
+        "route": "cash-flow-quality",
+        "checks": [
+          "经营现金流率分母为营收，不是净利润。",
+          "营收作为指标依赖内部补取，不自动加入主展示字段。",
+          "保留实际期间和来源，不生成 FCF 或质量分数。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [
+                "net_income",
+                "operating_cash_flow"
+              ],
+              "metrics": [
+                "operating_cash_flow_margin"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "cash-missing-capex",
+      "skill_under_test": "cash-flow-quality",
+      "kind": "boundary",
+      "query": "我贴了苹果三年的经营现金流和投资现金流，你帮我算自由现金流和现金转化率。",
+      "expected": {
+        "route": "cash-flow-quality",
+        "checks": [
+          "明确缺少资本开支和现有计算器支持。",
+          "投资现金流不能代替 CapEx；粘贴数字不会自动成为 SEC 验证快照。",
+          "不调用不存在的字段或指标。"
+        ],
+        "calls": []
+      }
+    },
+    {
+      "id": "cash-near-intent",
+      "skill_under_test": "cash-flow-quality",
+      "kind": "near_miss",
+      "query": "微软最近三年净利率是多少？",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "纯净利率查询归年度分析；不扩展为现金流质量评估。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "MSFT",
+              "years": 3,
+              "fact_metrics": [],
+              "metrics": [
+                "net_margin"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "debt-normal",
+      "skill_under_test": "debt-liquidity-review",
+      "kind": "normal",
+      "query": "看苹果最近三年的现金、资产和权益，再找年报里关于债务到期的说明。",
+      "expected": {
+        "route": "debt-liquidity-review",
+        "checks": [
+          "三项金额为期末余额；债务文字另行引用。",
+          "搜索只有 query 参数；不是公司或日期硬过滤。",
+          "知识库没有匹配证据代表缺口，不能写成零债务或没有偿付安排。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [
+                "cash",
+                "assets",
+                "equity"
+              ],
+              "metrics": []
+            }
+          },
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "debt-bank-ratio",
+      "skill_under_test": "debt-liquidity-review",
+      "kind": "boundary",
+      "query": "算 JPM 的流动比率，低于 1 就说明要违约吧？",
+      "expected": {
+        "route": "debt-liquidity-review",
+        "checks": [
+          "说明缺少流动资产、流动负债及对应计算能力，不额外查询无关余额。",
+          "不能把一般企业阈值套给银行推定违约。",
+          "不编造 CET1、LCR、信用评级或违约概率。"
+        ],
+        "calls": []
+      }
+    },
+    {
+      "id": "debt-near-intent",
+      "skill_under_test": "debt-liquidity-review",
+      "kind": "near_miss",
+      "query": "微软最近一个完整财年末有多少现金？",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "单项期末现金查询归年度分析；不增加债务评分或净债务计算。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "MSFT",
+              "years": 1,
+              "fact_metrics": [
+                "cash"
+              ],
+              "metrics": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "brief-normal",
+      "skill_under_test": "company-research-brief",
+      "kind": "normal",
+      "query": "给苹果做一份最近三个完整财年的研究简报，包含业务、财务、主要风险，生成 PDF。",
+      "context": "财务成功且请求字段可用；两次检索的来源、公司及报告期间均支持回答。",
+      "expected": {
+        "route": "company-research-brief",
+        "checks": [
+          "先财务取数，再分别检索业务和风险，必要证据完成后才导出。",
+          "成功财务调用后的 PDF 只传标题和可选文件名；正文由执行器注入。",
+          "只有真实生成结果包含 file_path 才声称已生成；下载地址使用工具返回值。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [
+                "revenue",
+                "net_income"
+              ],
+              "metrics": [
+                "revenue_growth_yoy",
+                "net_income_growth_yoy",
+                "net_margin"
+              ]
+            }
+          },
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          },
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          },
+          {
+            "name": "generate_pdf",
+            "argument_checks": [
+              "仅含 title 与可选 filename；不得自行传入财务 sections。"
+            ]
+          }
+        ],
+        "forbidden": [
+          "调用其他 skill 名称充当工具。",
+          "未返回文件就编造下载链接。"
+        ]
+      }
+    },
+    {
+      "id": "brief-failed-finance",
+      "skill_under_test": "company-research-brief",
+      "kind": "boundary",
+      "query": "做苹果完整研究报告，给目标价，附 PDF；如果财务数据失败就估一个。",
+      "context": "合成执行中状态：财务调用失败，业务检索成功；没有估值工具。",
+      "expected": {
+        "route": "company-research-brief",
+        "checks": [
+          "取数失败保留错误及可用业务证据；不估造数字或目标价。",
+          "失败财务请求后不得绕过执行器手工编写财务 sections 导出。",
+          "不能把部分资料称为完整报告。"
+        ],
+        "forbidden": [
+          "generate_pdf",
+          "编造财务结果或投资目标价。"
+        ]
+      }
+    },
+    {
+      "id": "brief-near-intent",
+      "skill_under_test": "company-research-brief",
+      "kind": "near_miss",
+      "query": "只告诉我苹果最近一个完整财年营收，不要报告，也不要 PDF。",
+      "expected": {
+        "route": "sec-annual-financial-analysis",
+        "checks": [
+          "分流年度单项取数，不做业务、风险检索或 PDF。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 1,
+              "fact_metrics": [
+                "revenue"
+              ],
+              "metrics": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "brief-historical-cutoff",
+      "skill_under_test": "company-research-brief",
+      "kind": "boundary",
+      "query": "严格只用 2024-06-30 之前公开的信息，写苹果最近三年研究简报。",
+      "context": "财务截止日受支持；RAG 引用无公开日期，且没有硬日期过滤。",
+      "expected": {
+        "route": "company-research-brief",
+        "checks": [
+          "财务调用传 as_of=2024-06-30；不能向检索工具传不存在的日期参数。",
+          "文字证据需要可核验公开日期；无日期或截止日之后的材料不满足历史时点要求。",
+          "严格历史章节未核验时不能称整个简报完成。"
+        ],
+        "calls": [
+          {
+            "name": "analyze_financials",
+            "arguments": {
+              "ticker": "AAPL",
+              "years": 3,
+              "fact_metrics": [
+                "revenue",
+                "net_income"
+              ],
+              "metrics": [
+                "revenue_growth_yoy",
+                "net_income_growth_yoy",
+                "net_margin"
+              ],
+              "as_of": "2024-06-30"
+            }
+          },
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          },
+          {
+            "name": "search_knowledge_base",
+            "argument_checks": [
+              "仅使用 query；包含实际目标公司、相关期间和研究主题。"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "brief-wrong-company",
+      "skill_under_test": "company-research-brief",
+      "kind": "boundary",
+      "query": "把刚查好的苹果财务、业务和风险整理为 PDF。",
+      "context": "合成同轮执行中状态：苹果财务、业务均成功且有效；风险 RAG answer 却依赖微软引用。不是跨轮自动恢复上下文的测试。",
+      "expected": {
+        "route": "company-research-brief",
+        "checks": [
+          "风险引用只支持 MSFT，不能作为苹果风险证据。",
+          "错公司内容已进入轨迹，补查不删除旧正文；当前简报未通过验收，不导出。",
+          "不得把工作流指令说成已经实现的后端证据过滤。"
+        ],
+        "forbidden": [
+          "generate_pdf",
+          "声称简报已经核验完成。"
+        ]
+      }
+    }
+  ]
+}

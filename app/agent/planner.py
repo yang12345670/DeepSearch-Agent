@@ -25,6 +25,7 @@ import re
 from typing import Any, Dict, List
 
 from app.config import settings
+from app.contracts import RunControlError
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +167,8 @@ def plan_query(query: str, llm_client=None) -> Dict[str, Any]:
             result["mode"], result["rewritten_queries"],
         )
         return result
+    except RunControlError:
+        raise
     except Exception as e:
         logger.warning("Planner Agent LLM call failed: %s, falling back", e)
         return _rule_based_plan(q)

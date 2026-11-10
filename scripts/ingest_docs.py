@@ -21,9 +21,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.config import settings
-from app.llm.embeddings import get_embedding_model
-from app.rag.chunker import DocumentChunk
-from app.rag.index_store import save_chunks_json
+from app.runtime.models.embeddings import get_embedding_model
+from app.runtime.retrieval.chunker import DocumentChunk
+from app.runtime.retrieval.index_store import save_chunks_json
 from app.utils.helpers import load_text_and_md_files
 
 
@@ -37,7 +37,7 @@ def _safe_id(s: str) -> str:
 
 def chunk_from_source(text: str, source: str) -> list[DocumentChunk]:
     """Chunk one document and attach metadata including source path."""
-    from app.rag.chunker import split_documents
+    from app.runtime.retrieval.chunker import split_documents
     chunks = split_documents([text])
 
     out: list[DocumentChunk] = []
