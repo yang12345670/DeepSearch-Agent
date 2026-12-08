@@ -32,9 +32,11 @@ class KnowledgeBase:
         embedding_backend: Optional[str] = None,
         embedding_dim: Optional[int] = None,
         faiss_index_path: Optional[str] = None,
+        config=settings,
     ) -> None:
         # Maintain chunk list and metadata
         self.chunks: List[DocumentChunk] = list(chunks)
+        self.config = config
 
         self.bm25 = BM25Retriever(self.chunks)
         self.dense = DenseRetriever(
@@ -42,34 +44,35 @@ class KnowledgeBase:
             model_name=embedding_model_name,
             embedding_dim=embedding_dim,
             embedding_backend=embedding_backend,
-            faiss_index_path=faiss_index_path,
+            faiss_index_path=faiss_index_path or config.faiss_index_path,
         )
         self.hybrid = HybridRetriever(
             self.bm25,
             self.dense,
-            alpha=settings.hybrid_alpha,
+            alpha=config.hybrid_alpha,
         )
-        self.reranker = CrossEncoderReranker(settings.reranker_model_name)
+        self.reranker = CrossEncoderReranker(config.reranker_model_name)
 
     @classmethod
-    def from_persisted_index(cls) -> Optional["KnowledgeBase"]:
+    def from_persisted_index(cls, config=settings) -> Optional["KnowledgeBase"]:
         """Load chunks + FAISS index built by ingest."""
-        cpath = Path(settings.chunks_json_path)
-        fpath = Path(settings.faiss_index_path)
+        cpath = Path(config.chunks_json_path)
+        fpath = Path(config.faiss_index_path)
         if not cpath.is_file() or not fpath.is_file():
             return None
         chunks, meta = load_chunks_json(str(cpath))
         if not chunks:
             return None
-        model_name = str(meta.get("embedding_model") or settings.embedding_model_name)
+        model_name = str(meta.get("embedding_model") or config.embedding_model_name)
         backend = meta.get("embedding_backend")
-        dim = int(meta.get("embedding_dim") or settings.embedding_dim)
+        dim = int(meta.get("embedding_dim") or config.embedding_dim)
         return cls(
             chunks=chunks,
             embedding_model_name=model_name,
             embedding_backend=backend,
             embedding_dim=dim,
             faiss_index_path=str(fpath),
+            config=config,
         )
 
     def retrieve(
@@ -82,10 +85,10 @@ class KnowledgeBase:
         top_n: Optional[int] = None,
     ) -> List[Tuple[DocumentChunk, float]]:
         """Return reranked chunk candidates with scores."""
-        actual_bm25_k = settings.hybrid_top_k_bm25 if top_k_bm25 is None else top_k_bm25
-        actual_dense_k = settings.hybrid_top_k_dense if top_k_dense is None else top_k_dense
-        actual_fusion_k = settings.hybrid_fusion_top_k if top_k_fusion is None else top_k_fusion
-        actual_top_n = settings.rag_top_k if top_n is None else top_n
+        actual_bm25_k = self.config.hybrid_top_k_bm25 if top_k_bm25 is None else top_k_bm25
+        actual_dense_k = self.config.hybrid_top_k_dense if top_k_dense is None else top_k_dense
+        actual_fusion_k = self.config.hybrid_fusion_top_k if top_k_fusion is None else top_k_fusion
+        actual_top_n = self.config.rag_top_k if top_n is None else top_n
 
         hybrid_candidates = self.hybrid.search(
             query,

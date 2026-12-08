@@ -1,6 +1,6 @@
 ---
 name: sec-annual-financial-analysis
-description: Use for one company financial amount or percentage lookup: revenue, net income, assets, equity, cash, revenue/net-income YoY growth or net margin. 适用于单家公司财务查询、同比和净利率。经营现金流与利润并列、经营现金流率查询使用 cash-flow-quality；余额加债务到期说明使用 debt-liquidity-review；多公司对比、变化原因使用对应意图。季度或TTM查询仍按财务查询意图路由，由执行层说明能力限制。
+description: 查询单家公司营收、净利润、资产、现金余额、同比或净利率；不包含变化原因、经营现金流或偿债分析。
 ---
 
 # 公司年度财务分析
@@ -15,7 +15,7 @@ description: Use for one company financial amount or percentage lookup: revenue,
 
 ## 运行入口
 
-自动模式通过 Jev 路由选中本文件；显式 ReAct 按 `REACT_SKILL_FILES` 加载。财务请求调用 `analyze_financials(ticker, years, fact_metrics, metrics, as_of?)`；原 `get_financials` 和 `calculate_metrics` 由工作流程内部顺序调用。
+自动模式先识别意图，再选择执行策略；本 Skill 可单独执行，也可由团队财务成员复用，正文在实际执行时加载。原始意图保存在 `intent`（兼容 `routing`），实际策略见 `execution`，不会因团队选用本 Skill 而改写意图。显式 ReAct 按 `REACT_SKILL_FILES` 加载。财务请求调用 `analyze_financials(ticker, years, fact_metrics, metrics, as_of?)`；原 `get_financials` 和 `calculate_metrics` 由工作流程内部顺序调用。
 
 - `ticker`：明确的美国股票代码；公司名称有歧义时先确认主体。
 - `years`：用户要展示的最近完整财年数（1–10），不自行加基期。未指定年数时采用工具 schema 给出的默认展示年数。
@@ -47,7 +47,7 @@ description: Use for one company financial amount or percentage lookup: revenue,
 ## 回答与扩展
 
 - `answer` 包含公司、披露截止日、实际财年区间、金额、指标、公式、来源和限制。执行器直接采用这份确定性财务结果，不再让模型改写年份、数字或来源。
-- 需要解释变化原因、风险或展望时，另调用 `search_knowledge_base` 获取文字证据。执行器单独保留检索回答与引用；该文字证据没有经过财务计算器的数值校验，不能凭财务变化推断业务原因。
+- 需要解释变化原因、风险或展望时，另调用 `rag` 获取文字证据。执行器单独保留证据整理结果与引用；该文字证据没有经过财务计算器的数值校验，不能凭财务变化推断业务原因。
 - 用户明确要 PDF 时，完成取数和必要的检索后调用 `generate_pdf`，仅传标题和可选文件名。执行器使用工作流程的原始 `sections` 和检索证据填充正文，避免模型重新抄写财务数字。未要求导出或明确拒绝导出时，不调用 PDF 工具。
 - 工具失败时只修正可识别的参数错误后再尝试一次；同一失败参数不重复调用。此为 skill 的行为要求，执行器当前只有总轮数限制，并没有请求去重保证。密钥与 SEC 请求身份只从本地配置读取。
 
@@ -59,7 +59,7 @@ description: Use for one company financial amount or percentage lookup: revenue,
 - 部分：有效结果照常展示，同时保留缺年、缺基期、口径冲突或不可用原因；零值与缺失值分开。
 - 阻塞：公司未确定、请求不受支持或取数失败；说明缺少什么，不输出替代数字。
 
-这些是任务验收状态，不是现有 API 新增的返回字段。工具中的 `ok` 是数据与计算校验结果，不代表对公司财报作了审计。
+API 的 `workflow_status` 报告实际 `complete / partial / blocked / clarify`，`acceptance` 记录覆盖、来源与文件检查；计划不替代这些实际状态。工具中的 `ok` 是数据与计算校验结果，不代表对公司财报作了审计。
 
 ## 数据边界
 
@@ -98,7 +98,7 @@ description: Use for one company financial amount or percentage lookup: revenue,
 
 ## 实现入口
 
-- [财务工作流程](../app/agent/tools/financial_analysis.py)
-- [取数工具](../app/agent/tools/financials.py) · [指标计算工具](../app/agent/tools/financial_metrics.py)
-- [SEC 数据适配](../app/finance/sec.py) · [不可变快照存储](../app/finance/store.py)
+- [财务工作流程](../app/runtime/tools/financial_analysis.py)
+- [取数工具](../app/runtime/tools/financials.py) · [指标计算工具](../app/runtime/tools/financial_metrics.py)
+- [SEC 数据适配](../app/runtime/finance/sec.py) · [不可变快照存储](../app/runtime/finance/store.py)
 - [Skill 加载](../app/agent/skills.py) · [ReAct 执行器](../app/agent/react_executor.py)

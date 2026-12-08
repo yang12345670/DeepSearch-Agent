@@ -6,6 +6,7 @@ import logging
 import threading
 from uuid import uuid4
 
+from app.contracts import ModelProviderError
 from app.runtime.storage.memory_jobs import MemoryPolicyChanged, MemorySourceInvalid
 
 logger = logging.getLogger(__name__)
@@ -94,6 +95,11 @@ class MemoryWorker:
                 self.job_store.complete(job['id'], result, lease_token=job['lease_token'])
             except (MemorySourceInvalid, MemoryPolicyChanged) as exc:
                 self.job_store.fail(job['id'], exc, lease_token=job['lease_token'], invalidated=True)
+            except ModelProviderError as exc:
+                self.job_store.fail(job['id'], exc, lease_token=job['lease_token'],
+                                    terminal=not exc.retryable)
+                logger.warning('Memory job %s (model error=%s)',
+                               'deferred' if exc.retryable else 'failed', exc.code)
             except Exception as exc:
                 self.job_store.fail(job['id'], exc, lease_token=job['lease_token'],
                                     terminal=type(exc).__name__ == 'ConsolidationBudgetExceeded')
@@ -110,6 +116,24 @@ class MemoryWorker:
         return dict(value)
 
     def process(self, job):
+        from app.harness import tracing
+        from types import SimpleNamespace
+        state = SimpleNamespace(run_id='memory-job-' + str(job['id']) + '-' + str(job.get('attempts', 0)))
+        request = SimpleNamespace(session_id=job.get('session_id', ''), user_id=job.get('owner', ''),
+                                  query='', mode='memory', use_rag=False)
+        tracing.begin(state, self.config, request)
+        try:
+            with tracing.observe(state, 'memory.' + job['kind'], metadata={
+                    'job_id': job['id'], 'source_run_ids': job.get('run_ids', []), 'background': True}) as span:
+                result = self._process(job)
+                span.set_output(result)
+            tracing.finish(state, 'completed', result, source_run_ids=job.get('run_ids', []), background=True)
+            return result
+        except BaseException as exc:
+            tracing.finish(state, 'failed', error_type=type(exc).__name__, background=True)
+            raise
+
+    def _process(self, job):
         if job['kind'] == 'source_cleanup':
             result = self.service.cleanup_source(job['owner'], job['session_id'])
             return {'cleanup': result}
@@ -129,6 +153,12 @@ class MemoryWorker:
             # Factory returns an independent background gateway/RunState.
             # Consolidator decides whether a deterministic path needs no model.
             model = _MeteredModel(self.model_factory(), progress.get('usage'))
+            try:
+                from app.runtime.observability import current_run
+                if getattr(model, 'state', None) is not None:
+                    model.state.observation = current_run()
+            except Exception:
+                pass
             try:
                 proposals = self.consolidator.propose(batch, existing, model)
             except ValueError as exc:

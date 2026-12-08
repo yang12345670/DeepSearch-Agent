@@ -1,6 +1,6 @@
 ---
 name: cash-flow-quality
-description: Use when a user requests operating cash flow trends or margin, compares net income with operating cash flow, or asks whether earnings are backed by cash. 适用于净利润与经营现金流并列查询、经营现金流率、利润含金量；两家及以上公司对比优先使用 peer-company-comparison；纯营收或净利率查询使用年度财务分析，债务到期和偿债问题使用流动性评估。
+description: 分析单家公司经营现金流，或比较净利润与经营现金流；多家公司财务对比归入 peer-company-comparison。
 ---
 
 # 利润与经营现金流分析
@@ -35,7 +35,7 @@ description: Use when a user requests operating cash flow trends or margin, comp
 - `analyze_financials` 可返回 `revenue`、`net_income`、`operating_cash_flow`，需要期末余额时再加 `cash`。
 - 已实现 `operating_cash_flow_margin`，公式为经营现金流/营收；不是 OCF/净利润。
 - `net_margin` 可与现金流率并列，但不能代替现金转化率或自由现金流率。
-- `search_knowledge_base(query)` 只能检索已入库文字，用于营运资本、税款等差异解释。
+- `rag(query)` 只能检索已入库文字，用于营运资本、税款等差异解释。
 - 用户明确要求 PDF 时才用 `generate_pdf`；成功财务取数后只传标题和可选文件名。
 
 当前未实现资本开支、应收/存货/应付变动、折旧、股权激励、投资和融资现金流的结构化取数。
@@ -53,7 +53,7 @@ description: Use when a user requests operating cash flow trends or margin, comp
 7. 需要解释差异时，检索指定公司与财年现金流表、MD&A 或相关注释的已入库内容。
 8. 核对检索证据的主体、期间和引用；只接受有直接支持的原因，区分管理层说明与分析判断。
 9. 没有相关文字证据，只交付金额和比率，不编造“应收增加”“税款影响”等解释。
-10. 保留财务工具 `answer`；检索回答独立列出。导出由执行器使用原始 `sections` 和检索证据。
+10. 保留财务工具 `answer`；文字证据独立列出。固定 Skill 使用通过相关性筛查的引用，显式 ReAct 追加证据整理结果；导出复用原始 `sections` 和实际证据。
 
 检索查询示例：`AAPL 最近已取得财年起止日 经营现金流 净利润差异 营运资本 现金流表 MD&A 来源`。
 把查询示例中的期间替换为工具实际返回日期；查询字符串不等于强制过滤，返回内容仍须核对。
@@ -70,7 +70,7 @@ description: Use when a user requests operating cash flow trends or margin, comp
 ## 输出与覆盖契约
 
 当前交付为具名的年度财务表、经营现金流率及可选的独立资料分析，来源和缺失状态完整保留。
-当前最终回答组合器不会保留外层模型另写的“现金质量评分”或额外综合表，不承诺这些输出。
+显式 ReAct 最终回答组合器不会保留外层模型另写的额外综合表。自动模式可单独执行本 Skill 或由团队复用，按证据整理文字；所有路径都没有实现“现金质量评分”，不承诺此类输出。
 完整 FCF 分析仍需资本开支标准化、符号规则、同期间验证及新增计算指标；写入本文件不会自动启用。
 用户要求超出能力时，在可用部分之外明确缺少什么，不把部分结果称为“完整现金流体检”。
 检索证据未经财务计算器验证；不能把检索片段数字混入确定性表格。

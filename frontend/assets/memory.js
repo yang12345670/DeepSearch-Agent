@@ -54,6 +54,11 @@
   }
   const say=(text,error=false)=>{notice.textContent=text;notice.classList.toggle('memory-error',error);};
   const stamp=v=>{const d=new Date(typeof v==='number'?v*1000:v);return Number.isNaN(d.getTime())?'未记录':d.toLocaleString('zh-CN');};
+  const pendingStates=new Set(['pending','running','retry','queued','retrying']);
+  const isOpenJob=j=>j.status==='collecting'||pendingStates.has(j.status);
+  const turnProgress=j=>j.kind==='consolidate'&&Number.isInteger(j.turn_count)&&j.turn_count>=0
+    ?`已累计 ${j.turn_count}${Number.isInteger(j.turn_threshold)&&j.turn_threshold>0?'/'+j.turn_threshold:''} 轮`:'';
+  const batchDeadline=j=>j.status==='collecting'&&j.due_at?`最迟 ${stamp(j.due_at)} 进入队列`:'';
   function policyEnabled(key) {const p=policies[key];return p===undefined?true:typeof p==='boolean'?p:p.enabled!==false&&p.enabled!==0;}
   async function load(manual=false) {
     if(loading)return;loading=true;clearTimeout(timer);
@@ -68,9 +73,18 @@
       const events=a.events||[];for(const e of events)cursor=Math.max(cursor,Number(e.id)||0);
       if(editor?.item){const latest=items.find(x=>x.id===editor.item.id);if(!latest||latest.revision!==editor.revision){editor.conflict=true;showConflict(latest);}}
       if(changed||!nav.childElementCount)render();renderActivity(events);
-      const pending=jobs.filter(x=>['pending','running','retry','queued','retrying'].includes(x.status)).length;
+      const collecting=jobs.filter(x=>x.status==='collecting');
+      const pending=jobs.filter(x=>pendingStates.has(x.status));
+      const archiving=pending.filter(x=>x.kind==='archive').length;
       const failed=jobs.filter(x=>['failed','needs_attention'].includes(x.status)).length;
-      say(failed?`${failed} 项整理失败，可展开进度查看。已保存的记忆仍可使用。`:pending?`${pending} 项正在排队或整理；完成后会自动更新。`:editor?'已读取最新记忆，未保存的草稿仍保留。':'已同步最新记忆。',failed>0);
+      const messages=[];
+      if(failed)messages.push(`${failed} 项记忆任务失败，可展开进度查看。已保存的记忆仍可使用。`);
+      if(collecting.length)messages.push(collecting.length===1
+        ?['待累计',turnProgress(collecting[0]),batchDeadline(collecting[0])].filter(Boolean).join(' · ')+'。'
+        :`${collecting.length} 批对话待累计，可展开进度查看轮次和最迟入队时间。`);
+      if(archiving)messages.push(`${archiving} 项研究档案正在排队或存档。`);
+      if(pending.length>archiving)messages.push(`${pending.length-archiving} 项记忆任务正在排队或整理；完成后会自动更新。`);
+      say(messages.join(' ')||(editor?'已读取最新记忆，未保存的草稿仍保留。':'已同步最新记忆。'),failed>0);
     }catch(e){say(e.message,true);}finally{loading=false;if(dialog.open)timer=setTimeout(()=>load(),(catalog?.poll_seconds||3)*1000);}
   }
   function render() {
@@ -196,8 +210,18 @@
   }
   function renderActivity(events) {
     activityBody.replaceChildren();
-    const names={pending:'等待整理',queued:'等待整理',running:'正在整理',retry:'等待重试',retrying:'等待重试',complete:'已完成',completed:'已完成',done:'已完成',failed:'失败',invalidated:'来源或学习设置已变更',cancelled:'已取消'};
-    for(const j of jobs.slice(0,8)){const count=j.result?.changed??j.result?.applied;const text=[names[j.status]||j.status,count!==undefined?`实际更新 ${count} 项`:'',j.result?.through_message_id?`已处理到消息 ${j.result.through_message_id}`:'',j.last_error||j.error_type||'',j.usage?.total_tokens?j.usage.total_tokens+' tokens':'',j.status==='retry'&&j.due_at?'下次重试 '+stamp(j.due_at):''].filter(Boolean).join(' · ');activityBody.append(el('p','',text));}
+    const ordered=[...jobs.filter(isOpenJob),...jobs.filter(j=>!isOpenJob(j))];
+    for(const j of ordered.slice(0,8)){
+      const archive=j.kind==='archive',operation=archive?'存档':j.kind==='consolidate'?'提炼':'整理';
+      const complete=archive?'已存档':'已完成';
+      const names={collecting:'待累计',pending:'等待'+operation,queued:'等待'+operation,running:'正在'+operation,retry:'等待重试',retrying:'等待重试',complete,completed:complete,done:complete,failed:'失败',invalidated:'来源或学习设置已变更',cancelled:'已取消'};
+      const count=j.result?.changed??j.result?.applied;
+      const text=[archive?'研究存档':j.kind==='consolidate'?'记忆提炼':'记忆整理',names[j.status]||j.status,
+        turnProgress(j),batchDeadline(j),!archive&&count!==undefined?`实际更新 ${count} 项`:'',
+        j.result?.through_message_id?`已处理到消息 ${j.result.through_message_id}`:'',j.last_error||j.error_type||'',
+        j.usage?.total_tokens?j.usage.total_tokens+' tokens':'',j.status==='retry'&&j.due_at?'下次重试 '+stamp(j.due_at):''].filter(Boolean).join(' · ');
+      activityBody.append(el('p','',text));
+    }
     if(!jobs.length)activityBody.append(el('p','','目前没有待整理的对话。'));
     for(const e of events.slice(-5))activityBody.append(el('p','memory-muted',(e.event||e.kind||'记忆更新')+' · '+stamp(e.created_at)));
   }

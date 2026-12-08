@@ -6,7 +6,7 @@ from app.runtime.tools import register_tool
 
 
 @register_tool(
-    name="search_knowledge_base",
+    name="rag",
     description=(
         "Search the finance knowledge base (SEC filings + financial news) "
         "with a natural language query. Returns relevant source evidence and "
@@ -28,7 +28,7 @@ from app.runtime.tools import register_tool
         "required": ["query"],
     },
 )
-def search_knowledge_base(query: str) -> dict:
+def rag(query: str) -> dict:
     from app.runtime.retrieval.service import get_retrieval_service
 
     return get_retrieval_service().search(query)

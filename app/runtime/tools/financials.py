@@ -32,6 +32,6 @@ from app.runtime.finance.store import save_dataset
         "required": ["ticker"], "additionalProperties": False,
     },
 )
-def get_financials(ticker: str, metrics=None, period="annual", limit=None, as_of=None) -> dict:
+def get_financials(ticker: str, metrics=None, period="annual", limit=None, as_of=None, *, config=settings) -> dict:
     dataset = get_financial_dataset(ticker, metrics=metrics, period=period, limit=limit, as_of=as_of)
-    return {"dataset_id": save_dataset(dataset), **dataset}
+    return {"dataset_id": save_dataset(dataset, config=config), **dataset}

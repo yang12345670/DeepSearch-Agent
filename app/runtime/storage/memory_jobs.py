@@ -15,6 +15,8 @@ import sqlite3
 import time
 from uuid import uuid4
 
+from app.contracts.collaboration import strip_collaboration_metadata
+
 CATEGORIES = ('preferences', 'background', 'interests', 'projects', 'research', 'experience')
 
 
@@ -42,6 +44,19 @@ _SECRET = re.compile(r"(?i)(?:(?:\b(?:api[_ -]?key|password|passwd|secret|access
 
 def _safe_excerpt(text):
     return isinstance(text, str) and not _SECRET.search(text)
+
+
+def _archive_source_spans(text):
+    """Original body offsets, excluding only our complete presentation comments."""
+    spans = []
+    cursor = 0
+    for match in re.finditer(r'<!--(?:CITATIONS|CHAT_METADATA):[\s\S]*?-->', text):
+        if text[cursor:match.start()].strip():
+            spans.append((cursor, match.start()))
+        cursor = match.end()
+    if text[cursor:].strip():
+        spans.append((cursor, len(text)))
+    return spans
 
 
 def _user_source_spans(text, category='background'):
@@ -160,6 +175,7 @@ class MemoryJobStore:
                 lease_until REAL, worker_id TEXT, lease_token TEXT, error TEXT,
                 result_json TEXT, progress_json TEXT NOT NULL DEFAULT '{}')''',
             'CREATE INDEX IF NOT EXISTS idx_memory_jobs_due ON memory_jobs(status,due_at,lease_until)',
+            'CREATE INDEX IF NOT EXISTS idx_memory_jobs_session ON memory_jobs(owner,session_id,kind,status,created_at)',
             '''CREATE TABLE IF NOT EXISTS memory_activity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, event TEXT NOT NULL,
                 item_id TEXT, revision TEXT, details_json TEXT NOT NULL, created_at REAL NOT NULL)''',
@@ -170,13 +186,19 @@ class MemoryJobStore:
         for sql in statements:
             conn.execute(sql)
 
+    @property
+    def automatic_learning_enabled(self):
+        # The deployment switch governs local and authenticated public use.
+        # Background work keeps its own budgets and per-owner/category policy.
+        return bool(self._get('memory_auto_learning_enabled', True))
+
     def _policy(self, conn, owner):
         policy = {key: {'epoch': 0, 'enabled': True} for key in ('*', *CATEGORIES)}
-        policy['*']['enabled'] = bool(self._get('memory_auto_learning_enabled', True))
+        policy['*']['enabled'] = self.automatic_learning_enabled
         for row in conn.execute('SELECT category,epoch,enabled FROM memory_policy_epochs WHERE owner=?', (owner,)):
             policy[row['category']] = {'epoch': row['epoch'], 'enabled': bool(row['enabled'])}
-        # Environment kill switch cannot be undone by a persisted per-user flag.
-        if not self._get('memory_auto_learning_enabled', True):
+        # A persisted owner preference cannot override deployment policy.
+        if not self.automatic_learning_enabled:
             policy['*']['enabled'] = False
         return policy
 
@@ -249,6 +271,8 @@ class MemoryJobStore:
                     category = categories[0] if len(categories) == 1 else 'background'
                     if not _span_covered(source, start, end, _user_source_spans(source, category)):
                         raise MemorySourceInvalid('Source page lost original attribution or scope')
+                elif kind == 'archive' and not _span_covered(source, start, end, _archive_source_spans(source)):
+                    raise MemorySourceInvalid('Archive page includes presentation metadata')
             if (source is None or not quote or quote not in source or not _safe_excerpt(quote)
                     or (item.get('run_id') and item['run_id'] != source_run)):
                 raise MemorySourceInvalid('Evidence does not match an owned original source')
@@ -260,9 +284,61 @@ class MemoryJobStore:
             self.validate_guards(conn, owner, evidence, policy_epochs)
             yield conn
 
+    def _enqueue_archive(self, conn, owner, session_id, turn, policy, now):
+        """Archive promptly without running a consolidation model or counting twice."""
+        job_id = 'archive-' + hashlib.sha256(f"{owner}\0{session_id}\0{turn['run_id']}".encode()).hexdigest()
+        conn.execute('''INSERT OR IGNORE INTO memory_jobs(
+            id,owner,session_id,kind,status,payload_json,policy_json,created_at,updated_at,due_at)
+            VALUES(?,?,?,'archive','pending',?,?,?,?,?)''',
+            (job_id, owner, session_id, _json({'turns': [turn]}), _json(policy), now, now, now))
+        return job_id
+
+    def _migrate_turn_batches(self, conn, now):
+        """Upgrade untouched roots inside the caller's existing queue transaction.
+
+        Never acquire a write lock in the constructor: read helpers also build
+        stores while a Wiki commit already holds the same database's writer lock.
+        """
+        threshold = self._get('memory_consolidation_turn_threshold', 10)
+        rows = conn.execute("""SELECT * FROM memory_jobs WHERE kind='consolidate'
+            AND status='pending' AND attempts=0 AND progress_json='{}'
+            AND json_extract(payload_json,'$.turn_threshold') IS NULL
+            AND json_extract(payload_json,'$.slice_root') IS NULL
+            AND json_extract(payload_json,'$.slice_parent') IS NULL
+            AND json_extract(payload_json,'$.evidence_ids') IS NULL""").fetchall()
+        for row in rows:
+            payload = json.loads(row['payload_json'])
+            turns = payload.get('turns', [])
+            if not turns:
+                continue
+            policy = json.loads(row['policy_json'])
+            for turn in turns:
+                if turn.get('archive_payload'):
+                    self._enqueue_archive(conn, row['owner'], row['session_id'], turn, policy, now)
+            payload.pop('priority', None)
+            payload['turn_threshold'] = threshold
+            due = row['created_at'] + self._get('memory_job_max_wait_seconds', 1800)
+            ready = len(turns) >= threshold
+            if ready:
+                payload['batch_trigger'] = 'turn_count'
+                due = now
+            conn.execute('UPDATE memory_jobs SET status=?,payload_json=?,due_at=?,updated_at=? WHERE id=?',
+                         ('pending' if ready else 'collecting', _json(payload), due, now, row['id']))
+
+    @staticmethod
+    def _release_expired_batches(conn, now, *, owner=None, session_id=None):
+        clause = ' AND owner=? AND session_id=?' if owner is not None else ''
+        params = [now, now] + ([owner, session_id] if owner is not None else [])
+        conn.execute("""UPDATE memory_jobs SET status='pending',updated_at=?,
+            payload_json=json_set(payload_json,'$.batch_trigger','max_wait')
+            WHERE kind='consolidate' AND status='collecting' AND due_at<=?""" + clause, params)
+
     def enqueue_turn(self, conn, owner, session_id, run_id, message_ids, archive_payload=None, *, priority=False, now=None):
+        # Keep the old priority argument for receipt/caller compatibility; it
+        # must not bypass the batch threshold or deadline.
         self.ensure_schema(conn)
         now = time.time() if now is None else now
+        self._migrate_turn_batches(conn, now)
         self.validate_guards(conn, owner, [{'session_id': session_id}], None)
         prior = conn.execute('SELECT job_id FROM memory_turn_events WHERE owner=? AND session_id=? AND run_id=?', (owner, session_id, run_id)).fetchone()
         if prior: return prior['job_id']
@@ -271,30 +347,43 @@ class MemoryJobStore:
         # Research archive recovery remains enabled when learning is off.
         if not enabled and archive_payload is None:
             return None
-        kind = 'consolidate' if enabled else 'archive'
         archive = None
         if archive_payload is not None:
             archive = self._archive_payload(conn, session_id, run_id, message_ids, archive_payload)
-            priority = True
         epochs = {key: value for key, value in policy.items()}
-        previous = conn.execute("SELECT * FROM memory_jobs WHERE owner=? AND session_id=? AND kind=? AND status='pending' AND attempts=0 ORDER BY created_at LIMIT 1", (owner, session_id, kind)).fetchone()
         turn = {'run_id': run_id, 'message_ids': list(message_ids), 'archive_payload': archive}
-        if previous and json.loads(previous['policy_json']) == epochs:
-            payload = json.loads(previous['payload_json'])
-            payload['turns'].append(turn)
-            due = now if priority else min(now + self._get('memory_job_debounce_seconds', 30), previous['created_at'] + self._get('memory_job_max_wait_seconds', 120))
-            # A previously prioritized batch must not be delayed by later chat.
-            if payload.get('priority'): due = min(due, previous['due_at'])
-            payload['priority'] = payload.get('priority', False) or priority
-            job_id = previous['id']
-            conn.execute('UPDATE memory_jobs SET payload_json=?,updated_at=?,due_at=? WHERE id=?', (_json(payload), now, due, job_id))
+        archive_job = self._enqueue_archive(conn, owner, session_id, turn, epochs, now) if archive else None
+        if not enabled:
+            job_id, status, count = archive_job, 'pending', 1
         else:
-            job_id = str(uuid4())
-            due = now if priority else now + min(self._get('memory_job_debounce_seconds', 30), self._get('memory_job_max_wait_seconds', 120))
-            conn.execute('''INSERT INTO memory_jobs(id,owner,session_id,kind,status,payload_json,policy_json,created_at,updated_at,due_at)
-                VALUES(?,?,?,?,'pending',?,?,?,?,?)''', (job_id, owner, session_id, kind, _json({'turns': [turn], 'priority': priority}), _json(epochs), now, now, due))
+            # A batch's age, not idle time, bounds the wait. Seal expired batches
+            # before admitting another turn, even if the worker is temporarily down.
+            self._release_expired_batches(conn, now, owner=owner, session_id=session_id)
+            rows = conn.execute("""SELECT * FROM memory_jobs WHERE owner=? AND session_id=?
+                AND kind='consolidate' AND status='collecting' AND attempts=0
+                ORDER BY created_at,id""", (owner, session_id)).fetchall()
+            previous = next((row for row in rows if json.loads(row['policy_json']) == epochs), None)
+            payload = json.loads(previous['payload_json']) if previous else {
+                'turns': [], 'turn_threshold': self._get('memory_consolidation_turn_threshold', 10)}
+            payload['turns'].append(turn)
+            count = len(payload['turns'])
+            ready = count >= payload['turn_threshold']
+            status = 'pending' if ready else 'collecting'
+            due = (previous['due_at'] if previous else now + self._get('memory_job_max_wait_seconds', 1800))
+            if ready:
+                payload['batch_trigger'] = 'turn_count'
+                due = now
+            job_id = previous['id'] if previous else str(uuid4())
+            if previous:
+                conn.execute('UPDATE memory_jobs SET status=?,payload_json=?,updated_at=?,due_at=? WHERE id=?',
+                             (status, _json(payload), now, due, job_id))
+            else:
+                conn.execute('''INSERT INTO memory_jobs(id,owner,session_id,kind,status,payload_json,policy_json,created_at,updated_at,due_at)
+                    VALUES(?,?,?,'consolidate',?,?,?,?,?,?)''',
+                    (job_id, owner, session_id, status, _json(payload), _json(epochs), now, now, due))
         conn.execute('INSERT INTO memory_turn_events VALUES(?,?,?,?)', (owner, session_id, run_id, job_id))
-        self.add_activity(owner, 'queued', details={'job_id': job_id, 'through_message_id': max(message_ids)}, conn=conn)
+        self.add_activity(owner, 'collecting' if status == 'collecting' else 'queued',
+                          details={'job_id': job_id, 'through_message_id': max(message_ids), 'turn_count': count}, conn=conn)
         return job_id
 
     def _archive_payload(self, conn, session, run_id, message_ids, payload):
@@ -308,11 +397,13 @@ class MemoryJobStore:
             result['acceptance'] = payload['acceptance']
         _json(result)
         if (not isinstance(result['skill_id'], str) or not result['skill_id'] or result['status'] not in ('complete','partial')
+                or not isinstance(result['answer'], str)
                 or type(result['parameters']) is not dict or type(result['citations']) is not list or type(result['artifacts']) is not list):
             raise ValueError('Invalid archive recovery payload')
+        result['answer'] = strip_collaboration_metadata(result['answer'])
         rows = conn.execute('SELECT id,role,content,scope_json FROM chat_messages WHERE session_id=? AND run_id=? ORDER BY id', (session,run_id)).fetchall()
         if (len(rows)!=2 or [r['id'] for r in rows] != list(message_ids) or rows[0]['role']!='user' or rows[1]['role']!='assistant'
-                or rows[0]['content'] != result['query'] or rows[1]['content'] != result['answer']):
+                or rows[0]['content'] != result['query'] or strip_collaboration_metadata(rows[1]['content']) != result['answer']):
             raise ValueError('Archive must exactly match the committed turn')
         scope = json.loads(rows[1]['scope_json']) if rows[1]['scope_json'] else None
         if scope is not None:
@@ -348,6 +439,8 @@ class MemoryJobStore:
         data['progress'] = json.loads(data.pop('progress_json'))
         data['usage'] = (data['result'] or {}).get('usage', data['progress'].get('usage', {}))
         turns = payload.get('turns', [])
+        data['turn_count'] = len(turns)
+        data['turn_threshold'] = payload.get('turn_threshold')
         data['run_ids'] = [t['run_id'] for t in turns]
         data['run_id'] = data['run_ids'][-1] if turns else None
         data['message_ids'] = [i for t in turns for i in t['message_ids']]
@@ -358,7 +451,9 @@ class MemoryJobStore:
         now = time.time() if now is None else now
         with self._connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
-            rows = conn.execute("SELECT * FROM memory_jobs WHERE ((status IN ('pending','retry') AND due_at<=?) OR (status='running' AND lease_until<=?)) ORDER BY CASE kind WHEN 'source_cleanup' THEN 0 ELSE 1 END,due_at,id LIMIT ?", (now,now,limit)).fetchall()
+            self._migrate_turn_batches(conn, now)
+            self._release_expired_batches(conn, now)
+            rows = conn.execute("SELECT * FROM memory_jobs WHERE ((status IN ('pending','retry') AND due_at<=?) OR (status='running' AND lease_until<=?)) ORDER BY CASE kind WHEN 'source_cleanup' THEN 0 WHEN 'archive' THEN 1 ELSE 2 END,due_at,id LIMIT ?", (now,now,limit)).fetchall()
             claimed = []
             for row in rows:
                 if row['attempts'] >= self._get('memory_job_max_attempts',4):
@@ -526,6 +621,14 @@ class MemoryJobStore:
                     ranges = _eligible_page_ranges(original, start, end, spans)
                     if not ranges:
                         continue  # Entirely quoted/document/temporary evidence.
+                    attribution_pages[item['id']] = ranges
+            elif item['kind'] == 'archive':
+                spans = _archive_source_spans(original)
+                ranges = [[max(start, left), min(end, right)] for left, right in spans
+                          if left < end and right > start and original[max(start, left):min(end, right)].strip()]
+                if not ranges:
+                    continue  # A display-only archive contains no research body.
+                if not _span_covered(original, start, end, spans):
                     attribution_pages[item['id']] = ranges
             # Whole-outcome verification never transfers to arbitrary fragments.
             if item['kind'] == 'tool' and (start != 0 or end != len(original)):

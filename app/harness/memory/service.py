@@ -7,6 +7,7 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
+from threading import local
 from types import SimpleNamespace
 from app.harness.memory.models import MemoryItem,MemoryPatch,WikiPage
 from app.runtime.storage.wiki_store import WikiStore,WikiConflict,content_hash,decode_page,encode_page
@@ -19,7 +20,13 @@ class MemoryService:
     def __init__(self,*,wiki_root,index_path,chat_db_path,config=None):
         self.wiki_root=Path(wiki_root);self.chat_db_path=Path(chat_db_path);self.config=config
         self.index=WikiIndex(index_path,self.wiki_root,self.chat_db_path);self._stores={}
-        self.last_apply_result=None
+        self._write_diagnostics=local()
+
+    @property
+    def last_apply_result(self):
+        """Last write result for the calling thread."""
+        return getattr(self._write_diagnostics, 'last_apply_result', None)
+
     def store(self,user_id):
         if not isinstance(user_id,str) or not user_id: raise ValueError('Owner required')
         if user_id not in self._stores: self._stores[user_id]=WikiStore(self.wiki_root,self.chat_db_path,user_id,self.index,self.config)
@@ -163,10 +170,11 @@ class MemoryService:
         facts.append(item)
         facts=self._single_active(item,facts,manual=manual,explicit=patch.origin=='explicit_user' and patch.metadata.get('explicit') is True)
         new_page=WikiPage(page_id=item.page_id,title=page.title if page else self._page_title(item),page_revision=page.page_revision+1 if page else 1,facts=facts,links=page.links if page else [],automatic_links=page.automatic_links if page else [])
-        try: self.last_apply_result=store.apply_page_patch(op_id,item.page_id,new_page,expected_hash,evidence=patch.evidence if not manual else (),policy_epochs=patch.policy_epochs if not manual else None,restore_keys=restore_keys)
+        try: result=store.apply_page_patch(op_id,item.page_id,new_page,expected_hash,evidence=patch.evidence if not manual else (),policy_epochs=patch.policy_epochs if not manual else None,restore_keys=restore_keys)
         except WikiConflict as exc: raise MemoryConflict(str(exc)) from exc
         if not manual: self._link_topics(user_id,patch.policy_epochs)
-        self._activity(user_id,'created' if current is None else 'updated',item)
+        self._write_diagnostics.last_apply_result=result
+        self._activity(user_id,'created' if current is None else 'updated',item,result.index_status)
         return self._project(user_id,item)
     @staticmethod
     def _single_active(item,facts,*,manual,explicit=False):
@@ -237,8 +245,8 @@ class MemoryService:
             op_id='topic-links-'+hashlib.sha256(json.dumps([page.page_id,digest,links],sort_keys=True).encode()).hexdigest()
             store.apply_page_patch(op_id,page.page_id,updated,digest,policy_epochs=policy_epochs)
 
-    def _activity(self,user_id,event,item):
-        self._jobstore().add_activity(user_id,event,item_id=item.id,revision=item.revision,details={'index_status':self.last_apply_result.index_status if self.last_apply_result else 'pending'})
+    def _activity(self,user_id,event,item,index_status):
+        self._jobstore().add_activity(user_id,event,item_id=item.id,revision=item.revision,details={'index_status':index_status})
     def act(self,user_id,item_id,action,expected_revision):
         store=self.store(user_id);item=self._find_raw(user_id,item_id)
         if item is None: raise ValueError('Memory not found')
@@ -268,9 +276,10 @@ class MemoryService:
         if next((f.revision for f in page.facts if f.id==item_id),None)!=item.revision: raise MemoryConflict('Fact changed during action')
         action_facts=self._single_active(updated,[updated if f.id==item_id else f for f in page.facts],manual=True)
         new_page=page.model_copy(update={'page_revision':page.page_revision+1,'facts':action_facts})
-        self.last_apply_result=store.apply_page_patch(str(uuid.uuid4()),item.page_id,new_page,expected_hash)
+        result=store.apply_page_patch(str(uuid.uuid4()),item.page_id,new_page,expected_hash)
+        self._write_diagnostics.last_apply_result=result
         if action=='erase': self._recover_erasures(user_id)
-        self._activity(user_id,action,updated)
+        self._activity(user_id,action,updated,result.index_status)
         return self._project(user_id,updated)
     def history(self,user_id,item_id):
         item=self._find_raw(user_id,item_id)
@@ -332,7 +341,7 @@ class MemoryService:
             projected=self._project(user_id,item);store=self.store(user_id);page=store.read_page(item.page_id)
             projected=projected.model_copy(update={'revision':str(uuid.uuid4()),'updated_at':time.time()})
             new=page.model_copy(update={'page_revision':page.page_revision+1,'facts':[projected if f.id==item.id else f for f in page.facts]})
-            self.last_apply_result=store.apply_page_patch(str(uuid.uuid4()),item.page_id,new,content_hash(store.page_path(item.page_id).read_bytes()))
+            self._write_diagnostics.last_apply_result=store.apply_page_patch(str(uuid.uuid4()),item.page_id,new,content_hash(store.page_path(item.page_id).read_bytes()))
             self._scrub_snapshots(user_id,item.id,session_id);changed+=1
         return {'updated':changed}
     def export(self,user_id):
@@ -419,5 +428,6 @@ class MemoryService:
             imported={**f.model_dump(),'revision':str(uuid.uuid4()),'origin':'user_edit','user_locked':True,'created_at':old.created_at,'metadata':metadata}
             facts.append(MemoryItem.model_validate(self._manual_authority(user_id,imported,previous=old,now=now)))
         page=page.model_copy(update={'page_revision':current.page_revision+1 if current else 1,'facts':facts})
-        self.last_apply_result=store.apply_page_patch(str(uuid.uuid4()),page_id,page,expected_page_hash)
-        return self.last_apply_result
+        result=store.apply_page_patch(str(uuid.uuid4()),page_id,page,expected_page_hash)
+        self._write_diagnostics.last_apply_result=result
+        return result

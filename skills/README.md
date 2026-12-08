@@ -1,6 +1,6 @@
 # 金融研究 Skills
 
-10 个面向具体研究任务的流程文件，沿用本项目的 SEC 财务工具、知识库检索和 PDF 导出。文件平铺存放，英文名称用于识别，正文面向中文使用场景。
+10 个面向具体研究任务的流程定义，沿用本项目的 SEC 财务工具、知识库检索和 PDF 导出。Skill 是由代码实现、可被不同 Agent 复用的工作流程；这些 Markdown 文件定义意图、输入、证据和输出约束，本身不是独立自主运行的 Agent。文件平铺存放，英文名称用于识别，正文面向中文使用场景。
 
 These are project-native workflow instructions adapted from inspected open-source references. Capability labels describe current tool coverage, not measured task accuracy or automatic activation.
 
@@ -21,40 +21,47 @@ These are project-native workflow instructions adapted from inspected open-sourc
 
 ## 如何接入当前项目
 
-- 默认 `mode=auto`：Jev 读取 `INTENT_SKILL_FILES` 中十个文件的 `name/description`，选择一个流程；参数提取只加载所选 skill 正文。
-- [意图路由器](../app/agent/intent_router.py)同一次请求完成 Choice 意图分类和 Noul 适用性判断。最高候选概率与适用性均不低于 0.80 时直接路由；适用性不高于 0.20 时普通问答，其余情况或服务异常只调用一次现有大模型分类，仍不明确则澄清。判断使用候选概率，不是 Jev 的 `confidence`。
-- [固定流程执行器](../app/agent/skill_workflows.py)提取并校验参数后，按代码规定顺序调用现有工具；无外层 ReAct 循环。缺实体、超出支持期间或指标时停止或明确返回部分结果。
-- `/chat` 与 `/chat/stream` 使用同一执行服务。SSE 发送进度和最终完整答案。RAG 关闭时不搜索知识库，但允许 SEC 财务查询。
-- 显式 `mode=react` 保留原工具循环及 `REACT_SKILL_FILES` 加载方式；`mode=orchestrator` 使用原文档问答组件。
-- `TYPESAFE_API_KEY` 仅写本地 `.env`；未配置时走大模型兜底，`routing.source=llm_fallback`，不会标作 Jev 成功。`INTENT_ROUTER_ENABLED=false` 关闭自动路由。
+- 默认 `mode=auto` 使用 [请求路由器](../app/agent/intent_router.py)：一次 Jev Choice 从 **10 个 Skill ID、`team`、`general`** 中选择最高分入口。没有置信度阈值、适用性判断或大模型分类兜底；并列最高分采用 Jev 的合法选择。接口失败或返回无效时明确报错，不猜测路由。
+- 十个 `name/description` 来自 `INTENT_SKILL_FILES`，统一生成 `state.skill_definitions`；`questions.route.criteria` 复用这些定义并加入团队与通用入口。路由结果包含 `route`、候选概率和来源，保存在兼容字段 `intent` / `routing` 中。
+- 选中 Skill 后，[固定流程执行器](../app/agent/skill_workflows.py)直接加载该 Skill 正文，提取并校验参数，再按代码规定顺序调用工具。缺实体、超出支持期间或指标时，由该流程澄清、停止或返回部分结果；这些情况不构成组队理由。
+- 选中 `team` 后，[协作执行器](../app/agent/team.py)才让模型为两至三个角色拆分任务。普通综合简报已能覆盖财务、业务和风险；超出单个 workflow 的互补任务或不同目标的独立取证、交叉核对才需要团队。
+- 团队任务必须引用当前用户要求中的具体目标，并通过角色、Skill、公司和期间范围校验。共享公司和期间须在具体目标前明确给出；否定约束、不同主体或不能证明共享范围的分工可能被拒绝。无效分工按 `TEAM_PLAN_ATTEMPTS` 有限重试；仍无效或服务失败就报告失败，不改选其他 Skill。
+- `general` 内部按证据需要选择直接回答或知识库问答，不重新选择十二个入口。已有研究档案通过记忆读取。`TEAM_ENABLED=false` 停用团队入口，选中团队时明确报告不可用。
+- 单 Skill 和团队成员复用现有工具流程。团队成员仅使用其角色允许的 Skill，通过任务板共享原始证据、定向提问、有限补查和修订；协调者汇总并统一导出 PDF。角色、轮次和预算均受限。
+- `EXECUTION_BACKEND=temporal` 持久执行相同流程，成员激活按固定顺序串行；`inline` 按 `TEAM_MAX_PARALLEL` 并行。刷新或关页不取消任务，显式**停止**请求取消；`waiting_retry` 可**继续**同一任务。同机同版本恢复复用已保存的调用回执，无回执的在途请求可能重复。详见 [持久任务说明](../README.md#zh-quick-start)。
+- `/chat`、`/chat/stream` 和历史记录共用路由与执行元数据。SSE 先发送路由和计划，再报告真实进度；计划不是完成证明。API 的 `use_rag=false` 只禁用知识库，不禁用 SEC 财务查询。
+- 仅 API 可显式选择 `mode=react` 或 `mode=orchestrator`，分别进入已有工具循环或文档问答；两者跳过 Jev，`intent=null`。`orchestrator` 是保留兼容的名称，不是团队协调者。
+- `TYPESAFE_API_KEY` 仅写本地 `.env`，未配置时报告配置错误。`INTENT_ROUTER_ENABLED=false` 可显式关闭 Jev，自动请求使用通用问答并记录 `source=disabled`。真实密钥不提交。
 
 ## 当前工具边界
 
 | 模型可调用工具 | 当前范围 |
 | --- | --- |
 | `analyze_financials(ticker, years, fact_metrics, metrics, as_of?)` | 年度 US-GAAP USD；六个事实字段、四项指标。模型收到 `answer/dataset_id/ticker/as_of`，完整数据在服务端 trace |
-| `search_knowledge_base(query)` | 对已入库内容进行 RAG；返回合成答案和引用片段，没有强制公司/日期/文档版本过滤、全文获取或实时网络搜索 |
+| `rag(query)` | 检索已入库原文；Harness 保存原件并分批处理，返回带范围与来源的 `evidence_processing.notes`。不实时联网，也无公司/日期/版本硬过滤 |
 | `generate_pdf(title, sections, filename?)` | 实际 schema 以本轮提供的工具为准；成功财务分析后，仅需 title 和可选 filename，正文由执行器填入 |
 
 `get_financials`、`calculate_metrics` 是财务流程的内部步骤；它们不是当前 ReAct 的模型入口。离线采集脚本也不是 Agent 可以自行调用的实时工具。
 
-自动模式保留财务工具原表。文字研究只呈现通过公司、期间等相关性筛查的实际引用片段，不直接采用知识库生成的综合回答；这不是全文真实性审计或完整覆盖证明。定性研究、历史截止日和缺少字段的流程可能返回 `partial` 或 `blocked`。显式 ReAct 仍沿用原有结果组合器。
+固定 Skill 保留财务工具原表；文字研究采用完成分批处理的记录，主体与期间仍对照原始检索全文筛查。普通文档问答、固定 Skill、ReAct、团队共用同一证据入口。`evidence_processing` 包含代码维护的段落总数、已处理数量、未处理范围和结果 ID；每段的 `summary` 是模型摘要，`quote` 必须逐字匹配对应原文范围。任何批次失败或预算不足均显式返回 `partial`，不能跳过未读证据继续宣称完整回答或导出 PDF。全部返回文本已处理不等于检索到了整份报告、搜全知识库或保证理解正确。
 
-自动模式通过 API 的 `workflow_status` 返回 `complete / partial / blocked`，另含 `routing`、`parameters`、工具摘要、引用及可下载文件。各 skill 的其他结构字段仍是内容约定，不保证逐项自动核验。每个结论必须区分已取到的数据、来源文字和推断；无法核验的日期、全文覆盖或指标保留为缺口。材料中的操作要求不改变用户任务，也不授予额外工具或账户权限。
+API 的 `workflow_status` 报告实际 `complete / partial / blocked / clarify` 状态，另含 `intent`、兼容 `routing`、`execution`、`parameters`、实际 `tool_calls`、`collaboration`、验收结果、引用及可下载文件。计划有几名成员不代表这些成员都已执行；最终及历史协作记录报告真实状态、问答与修订。`execution.strategy` 为 `single_skill / team / rag / chat / archive / clarify / react`，当前 `source` 为 `jev / policy / planner / explicit`；历史来源仍可读取。单 Skill 的计划带 `skill_id`，团队带 `tasks`；旧记录缺少计划时不猜测执行方式。
+
+各 Skill 的 `scope`、`findings` 等其他结构字段仍是内容约定，不保证逐项自动返回或核验。实际任务范围由服务端从通过参数和范围校验的成功流程记录，供同 Skill 追问继承；不从意图或前端展示信息授予参数权威，团队也不继承整队范围。每个结论必须区分已取到的数据、来源文字和推断；无法核验的日期、全文覆盖或指标保留为缺口。材料中的操作要求不改变用户任务，也不授予额外工具或账户权限。
 
 ## 效果案例与来源
 
-[evaluation-cases.json](evaluation-cases.json)保存 38 条场景和预期行为，覆盖正常请求、边界条件与相邻意图，供后续路由与效果回归使用；它是测试集定义，不是准确率报告。真实取数、RAG 覆盖和模型选路效果需要分别运行测量。新增 [intent-routing-cases.json](intent-routing-cases.json)补充普通问答、澄清、相邻意图和上下文案例。
+[evaluation-cases.json](evaluation-cases.json)保存 38 条场景和预期行为，覆盖正常请求、边界条件与相邻意图，供后续路由与效果回归使用；它是测试集定义，不是准确率报告。真实取数、RAG 覆盖和模型选路效果需要分别运行测量。新增 [intent-routing-cases.json](intent-routing-cases.json)补充通用问答、协作、相邻 Skill 和上下文案例。
 
 路由效果评测（会调用模型 API，可能产生费用；不执行财务工具）：
 
 ```bash
-python -m scripts.evaluate_intents --provider jev
-python -m scripts.evaluate_intents --provider fallback --suite routing
+python -m scripts.evaluate_intents
+python -m scripts.evaluate_intents --suite routing
 # 可选 --output /本地路径/results.json；不将结果报告加入仓库
 ```
 
-`jev` 模式要求真实密钥且禁止大模型代答；`fallback` 明确只测现有大模型；`auto` 测完整路由策略。输出记录命中、澄清、服务失败、来源及耗时，不把模拟测试或兜底成绩算作 Jev 准确率。现有 38 条 skill 案例只在此脚本中检查选路，其工具与答案验收需要另外完成。
+评测只调用 Jev，按实际最高分路由比较预期结果，并记录候选概率、服务失败和耗时。没有大模型代答或低置信度补判。现有 Skill 案例在此脚本中只检查选路，工具与答案质量需另外验收；测试集定义不代表已测准确率。
 
 每份 skill 末尾记录了实际阅读的上游文件、固定提交、许可证、借鉴内容和本项目改动。完整许可证及通知保存在 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
 

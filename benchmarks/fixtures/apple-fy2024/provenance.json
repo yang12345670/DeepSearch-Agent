@@ -1,0 +1,53 @@
+{
+  "description": "Pinned primary-source financial filing excerpts and normalized annual financial snapshot. No generated answers, paraphrases or topic tags in document text.",
+  "issuer": "Apple Inc. (AAPL)",
+  "fiscal_period": {
+    "start": "2023-10-01",
+    "end": "2024-09-28"
+  },
+  "disclosure_cutoff": "2024-11-01",
+  "sec_filing": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/aapl-20240928.htm",
+  "sec_filing_index": "https://www.sec.gov/Archives/edgar/data/320193/000032019324000123/0000320193-24-000123-index.html",
+  "source_pdf": "https://s2.q4cdn.com/470004039/files/doc_earnings/2024/q4/filing/10-Q4-2024-As-Filed.pdf",
+  "provenance": "Excerpts verified against downloaded issuer-hosted as-filed PDF; whitespace normalized, with explicit metadata headers. Financial snapshot retained from SEC normalized annual data. PDF page offsets and hashes permit audit; full PDF retained outside repository.",
+  "limitations": "Selected excerpts only, not full filing or independent source audit. Single issuer and fiscal period; semantic model judgment remains fallible. Same immutable data and evaluator applied to both workflow arms.",
+  "files": {
+    "financial-cache/ebc3f36997fc73d25d71f781af219219682196421dcf940a56515bfc28a03769.json": "ebc3f36997fc73d25d71f781af219219682196421dcf940a56515bfc28a03769",
+    "index/chunks.json": "c77c808ba77ae0b09808652e13c641a71b32262eb40b541ceb17d6a7f21a1bda"
+  },
+  "source_pdf_sha256": "319e1217afe72f194575e63350ea6c813eaf5caf0c24e59ce8b221fc1b3ea0d4",
+  "excerpts": [
+    {
+      "source": "AAPL 10-K 2024 filing-date 2024-11-01 Item 1 Business and services.md",
+      "pdf_page": 4,
+      "normalized_page_start": 2028,
+      "normalized_page_end": 2284,
+      "excerpt_sha256": "5d93ff8c55e98970e8f405c389bb7b2d9bc233b55cb5fec42ce3e5bd1dbc3e27",
+      "text_sha256": "14e82ee25fa529e799b0a2c0ef8cef21efeb43c473ee5bde1e9d1053b724e7ed"
+    },
+    {
+      "source": "AAPL 10-K 2024 filing-date 2024-11-01 Item 1A Risk Factors Competition.md",
+      "pdf_page": 10,
+      "normalized_page_start": 192,
+      "normalized_page_end": 677,
+      "excerpt_sha256": "e65131852d9ef8c562b02bfea7c4858aee4b124ef8f583c83bb0eac300512f93",
+      "text_sha256": "c261740f5ef9c5bda359d701f29e1fa62e2e34a79cad95ec504a439d32517cd3"
+    },
+    {
+      "source": "AAPL 10-K 2024 filing-date 2024-11-01 Item 1A Risk Factors Supply chain.md",
+      "pdf_page": 11,
+      "normalized_page_start": 1549,
+      "normalized_page_end": 1942,
+      "excerpt_sha256": "7ab9444f7e3f654ea1112c684ccc8ca852786f808730d3d9c573efe5c60c238d",
+      "text_sha256": "5a71527d6a006605d52ece333054f14b947ca5b37c07ca6bf69c28adf2f372b9"
+    },
+    {
+      "source": "AAPL 10-K 2024 filing-date 2024-11-01 Note 7 Income Taxes State Aid Decision.md",
+      "pdf_page": 43,
+      "normalized_page_start": 376,
+      "normalized_page_end": 855,
+      "excerpt_sha256": "4a97c59a65985bc276c68522ed42680860739ac50b6d1ee12c9d0724ac7b3dfa",
+      "text_sha256": "7c837edef871f2748f1a46925c733342d06fb7a2041f6e74bad7b4f255d7537b"
+    }
+  ]
+}

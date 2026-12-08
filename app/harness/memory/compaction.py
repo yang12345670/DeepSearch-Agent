@@ -14,6 +14,7 @@ from app.contracts import RunControlError
 from app.harness.budgets import ContextBudgetPolicy
 from app.harness.context import count_tokens
 from app.harness.history import clean_history
+from app.runtime.models.structured import structured_request
 
 logger = logging.getLogger(__name__)
 
@@ -103,8 +104,8 @@ class ConversationCompactor:
         if model is None:
             raise ValueError('A model is required for semantic compaction')
         config = self.config
-        overhead = (count_tokens(config.memory_compaction_system_prompt)
-                    + count_tokens(json.dumps(SUMMARY_SCHEMA, ensure_ascii=False)) + 128)
+        overhead = count_tokens(serialized(structured_request(
+            system_prompt=config.memory_compaction_system_prompt, user_message='', schema=SUMMARY_SCHEMA))) + 128
         available = ContextBudgetPolicy(config).compaction_input_tokens(overhead)
         # Reserve space for the previous checkpoint, delimiters and instructions.
         # A checkpoint made with a larger window can exceed the new summary limit.

@@ -1,8 +1,8 @@
 """Execute one selected finance skill through a bounded, code-owned workflow.
 
-The model extracts parameters once. It never selects tools, retries, rewrites
-financial output, or fills missing evidence. Qualitative results quote screened
-KB snippets rather than trusting the KB tool's generated answer.
+The model extracts parameters once. Code owns tools, retries and financial
+rendering. Qualitative results use source-linked processing notes and exact
+quotes only after the complete retrieved originals pass scope screening.
 """
 
 from __future__ import annotations
@@ -13,12 +13,13 @@ import re
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from app.contracts.run_clock import today_utc
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app.contracts import RunControlError, ToolExecutor
-from app.agent.skills import load_skill_catalog
+from app.contracts import ModelProviderError, RunControlError, ToolExecutor
+from app.agent.skills import load_team_skill_catalog
 from app.agent.workflow_evidence import quote_markdown, select_citations
 from app.config import settings
 
@@ -133,6 +134,7 @@ _SPECS = {
     "earnings-change-explanation": _Spec("年度业绩变化证据", True, ("revenue", "net_income"), ("revenue_growth_yoy", "net_income_growth_yoy", "net_margin")),
     "company-risk-review": _Spec("公司风险披露", False),
     "company-business-overview": _Spec("公司业务资料", False),
+    "financial-disclosure-analysis": _Spec("财务披露解读", False),
     "company-event-timeline": _Spec("公司事件资料", False),
     "filing-change-comparison": _Spec("披露片段对照", False),
     "debt-liquidity-review": _Spec("偿债与流动性资料", True, ("cash", "assets", "equity")),
@@ -300,7 +302,7 @@ def _validate_parameters(raw: dict, skill_id: str, query: str, history: list[dic
     for key in ("fact_metrics", "metrics"):
         if len(p[key]) != len(set(p[key])):
             errors.append("指标列表包含重复项，请明确每项所需指标。")
-    today = datetime.now(timezone.utc).date()
+    today = today_utc()
     for key in ("as_of", "date_start", "date_end"):
         if p[key] is not None:
             try:
@@ -346,6 +348,11 @@ def _validate_parameters(raw: dict, skill_id: str, query: str, history: list[dic
             p["fact_metrics"], p["metrics"] = list(spec.facts), list(spec.metrics)
     if p["unsupported_requests"]:
         gaps.append("请求的部分内容超出当前工具范围，未执行预测、行情、未支持指标或完整性保证。")
+    if skill_id == "financial-disclosure-analysis":
+        if p["fact_metrics"] or p["metrics"] or p["supported_financial_requested"]:
+            errors.append("财务披露解读只处理原文证据；数值取数和计算必须交由支持该指标的财务能力执行。")
+        if p["unsupported_requests"]:
+            errors.append("请求包含财务披露解读不能完成的输出；不能用定性检索替代预测、估值或未支持的计算。")
     if skill_id == "filing-change-comparison":
         if len(p["filings"]) != 2:
             errors.append("请明确同一公司的旧版和新版报告期间（或公告编号），例如 2024 与 2025 年 10-K。")
@@ -378,12 +385,23 @@ class SkillWorkflowExecutor:
     def run(self, skill_id: str, query: str, history: list[dict] | None = None,
             use_rag: bool = True, previous_parameters: dict | None = None,
             user_profile: dict | None = None, memory_context: str = '') -> WorkflowResult:
+        from app.harness.tracing import observe
+        with observe(getattr(self.llm, 'state', None), 'skill.' + skill_id,
+                     input={'query': query}, metadata={'skill_id': skill_id}) as span:
+            result = self._run(skill_id, query, history, use_rag, previous_parameters, user_profile, memory_context)
+            span.set_output(result)
+            span.set_metadata(status=result.status)
+            return result
+
+    def _run(self, skill_id: str, query: str, history: list[dict] | None = None,
+             use_rag: bool = True, previous_parameters: dict | None = None,
+             user_profile: dict | None = None, memory_context: str = '') -> WorkflowResult:
         if skill_id not in _SPECS:
             return WorkflowResult(answer="所选 skill 没有已实现的固定工作流程，请选择受支持的公司研究问题。")
         if not isinstance(query, str) or not query.strip():
             return WorkflowResult(answer="请提供公司及具体研究问题。")
         try:
-            selected = load_skill_catalog().get(skill_id)
+            selected = load_team_skill_catalog().get(skill_id)
             if selected is None:
                 return WorkflowResult(answer="所选 skill 未配置，无法执行；请检查 skill 目录配置。")
         except RunControlError:
@@ -410,7 +428,7 @@ class SkillWorkflowExecutor:
         previous_cutoff = previous["as_of"] if previous and previous["as_of_explicit"] else None
         allowed_cutoffs = sorted(current_cutoffs | ({previous_cutoff} if previous_cutoff else set()))
         context = {
-            "selected_skill": skill_id, "today_utc": datetime.now(timezone.utc).date().isoformat(),
+            "selected_skill": skill_id, "today_utc": today_utc().isoformat(),
             "default_years": default_years,
             "user_preferences": profile,
             "memory_guidance": memory_context,
@@ -439,7 +457,7 @@ class SkillWorkflowExecutor:
             raw = self.llm.generate_json(
                 system_prompt=settings.workflow_parameter_prompt + "\n\n" + instructions,
                 user_message=json.dumps(context, ensure_ascii=False), schema=schema)
-        except RunControlError:
+        except (RunControlError, ModelProviderError):
             raise
         except Exception:
             return WorkflowResult(answer="参数解析服务未能返回有效结果，未调用研究工具。请稍后重试，或明确公司代码、年数与指标。")
@@ -487,6 +505,7 @@ class SkillWorkflowExecutor:
         self._active = state
         skill_id, query, p = state["skill_id"], state["query"], deepcopy(state["p"])
         spec, use_rag, gaps = _SPECS[skill_id], state["use_rag"], list(state["gaps"])
+        coverage_notes = []
         result = WorkflowResult(answer="", parameters=p, validation={"kind": "skill", "checks": []})
         self._check(result, "parameters", "Validated company and research scope", "passed")
         parts, sections, financial_runs = [], [], []
@@ -543,7 +562,7 @@ class SkillWorkflowExecutor:
             gaps.append("本次已关闭知识库检索；业务、原因、风险或事件披露部分没有取证。")
         elif searches:
             for search in searches:
-                response = self._call("search_knowledge_base", {"query": search["query"]}, result)
+                response = self._call("rag", {"query": search["query"]}, result)
                 if response is None:
                     gaps.append(f"{search['heading']}检索失败，没有补写无来源结论。")
                     continue
@@ -566,7 +585,13 @@ class SkillWorkflowExecutor:
                     continue
                 evidence_found = True
                 self._append_evidence(search, evidence, result, parts, sections)
-            gaps.append("文字部分仅呈现公司及期间相关的实际检索片段；未核验全文、全部主题或最新覆盖，不能据此证明不存在其他风险、原因或事件。")
+            # Excerpt provenance is a standing boundary, not evidence that a
+            # requested topic is missing. Required scope/evidence checks above
+            # and final semantic coverage/support review still govern success.
+            if any(item.get("status") != "complete" for item in result.validation.get("evidence_processing", [])):
+                coverage_notes.append("仍有检索原文未完成处理；只展示已处理且通过范围筛查的资料，不提供完整研究结论。")
+            else:
+                coverage_notes.append("返回的检索原文已分批处理；文字展示来源笔记与对应原文引用，公司、期间和披露日期按原文筛查。完整处理不代表理解无误，也不代表检索穷尽，不能证明不存在其他风险、原因或事件。")
         if skill_id == "earnings-change-explanation" and not valid_financial:
             gaps.append("缺少有效年度财务基线，不能确认变化前提，也不能完成数值归因。")
         if skill_id == "debt-liquidity-review":
@@ -583,12 +608,21 @@ class SkillWorkflowExecutor:
         for index, gap in enumerate(gaps):
             self._check(result, "limitation:" + str(index), "Scope limitation", "unverified", gap)
         result.validation["limitations"] = list(gaps)
+        result.validation["coverage_notes"] = coverage_notes
+        if coverage_notes:
+            parts.append("## 取证范围说明\n\n" + "\n".join(f"- {note}" for note in coverage_notes))
+            sections.append({"heading": "取证范围说明", "body": "\n".join(coverage_notes), "citations": []})
         if gaps:
             limitations = "\n".join(f"- {gap}" for gap in gaps)
             parts.append("## 覆盖与缺口\n\n" + limitations)
             sections.append({"heading": "覆盖与缺口", "body": "\n".join(gaps), "citations": []})
         if _pdf_requested(query):
-            if result.status == "blocked" or (spec.financial and not valid_financial):
+            pending = [item for item in result.validation.get("evidence_processing", [])
+                       if item.get("status") != "complete"]
+            if pending:
+                self._check(result, "pdf-evidence-processing", "PDF export", "failed", "Evidence processing is incomplete.")
+                parts.append("未生成 PDF：仍有检索原文未完成处理，不能交付完整研究报告。")
+            elif result.status == "blocked" or (spec.financial and not valid_financial):
                 self._check(result, "pdf-prerequisite", "PDF export", "failed", "No deliverable evidence or financial baseline.")
                 parts.append("未生成 PDF：缺少可交付的有效证据或财务基线。")
             elif sections:
@@ -641,6 +675,21 @@ class SkillWorkflowExecutor:
                 response = {"error": type(exc).__name__}
         result.tool_calls.append(trace)
         valid = isinstance(response, dict) and not response.get("error")
+        if name == "rag" and isinstance(response, dict) and (valid or "evidence_processing" in response):
+            progress = response.get("evidence_processing")
+            if not isinstance(progress, dict):
+                progress = {"status": "partial", "reason": "missing_processing_record",
+                            "message": "检索结果缺少完整证据处理记录，未使用短引用替代。"}
+            result.validation.setdefault("evidence_processing", []).append(
+                deepcopy({key: value for key, value in progress.items() if key != "notes"}))
+            covered = progress.get("status") == "complete"
+            self._check(result, "evidence-processing:" + str(progress.get("result_id") or stage_id),
+                        "Retrieved evidence processing", "passed" if covered else "failed",
+                        "" if covered else progress.get("message") or "检索原文尚未全部处理。")
+            valid = valid and covered
+            if not covered:
+                response = {**response, "error": progress.get("message") or "检索原文尚未全部处理。",
+                            "repairable": False}
         if name == "generate_pdf" and valid:
             valid = (isinstance(response.get("file_path"), str) and bool(response["file_path"])
                      and type(response.get("size_bytes")) is int and response["size_bytes"] > 0)
@@ -706,6 +755,7 @@ class SkillWorkflowExecutor:
             seen.add(pair)
             result.citations.append({"id": len(result.citations) + 1, "source": pair[0], "text": text})
             result.evidence_used.append(text)
+            result.validation.setdefault("evidence", []).append({"source": pair[0], "text": text})
         return bool(valid_facts or valid_calculated), complete
 
     @staticmethod
@@ -721,18 +771,18 @@ class SkillWorkflowExecutor:
                 periods = [value["periods"][0]["end"]]
             if filing:
                 periods = [filing["period"]]
-            period_text = "、".join(periods) if periods else "实际命中文档期间（必须标注，不声称最新）"
             identity = " ".join(filter(None, [company["name"], company["ticker"]]))
-            query = (f"仅检索已入库 {identity} 材料。目标报告期间：{period_text}。主题：{topic}。"
-                     "引用必须保留公司、报告期间、来源身份及实际原文片段；找不到就说明缺失，不以其他公司或期间替代。")
-            if p["focus"]:
-                query += f" 用户关注点（待核实问题，不是既定事实）：{p['focus']}。"
+            # This tool ranks source text, rather than answering a prompt.
+            # Rendering instructions dilute lexical and semantic relevance;
+            # company, period, filing and cutoff checks remain in select_citations.
+            terms = [identity, *periods, topic, p["focus"]]
             if p["as_of"]:
-                query += f" 仅使用 {p['as_of']} 当日及以前公开的材料，并提供明确公开日期。"
+                terms.append(f"披露截止 {p['as_of']}")
             if skill_id == "company-event-timeline":
-                query += f" 事件日期范围 {p['date_start']} 至 {p['date_end']}；区分发生日、公告日及计划日期，不互相代填。"
+                terms.extend([p["date_start"], p["date_end"]])
             if filing:
-                query += f" 指定表单：{filing['form'] or '未指定'}；版本标识：{filing['identifier'] or '未指定'}。"
+                terms.extend([filing["form"], filing["identifier"]])
+            query = " ".join(term for term in terms if term)
             searches.append({"company": company, "heading": heading, "query": query, "periods": periods,
                              "identity": filing["identifier"] if filing else None, "form": filing["form"] if filing else None})
 
@@ -741,29 +791,31 @@ class SkillWorkflowExecutor:
             if skill_id == "earnings-change-explanation":
                 # A missing financial baseline cannot supply invented periods.
                 if company["ticker"] in run_by_ticker:
-                    add(company, f"{label} 业绩原因资料", "MD&A 中年度营收、净利润与利润率变化的管理层说明；保留条件和未确认原因")
+                    add(company, f"{label} 业绩原因资料", "MD&A 年度营收 净利润 利润率变化 管理层说明")
             elif skill_id == "peer-company-comparison" and p["explanation_requested"]:
-                add(company, f"{label} 业务差异资料", "业务模式与收入结构、对应年度业绩变化说明")
+                add(company, f"{label} 业务差异资料", "业务模式 收入结构 年度业绩变化")
             elif skill_id == "cash-flow-quality" and p["explanation_requested"]:
                 if company["ticker"] in run_by_ticker:
-                    add(company, f"{label} 现金流差异资料", "经营现金流与净利润差异、营运资本和税款的披露说明，不计算自由现金流")
+                    add(company, f"{label} 现金流差异资料", "经营现金流 净利润差异 营运资本 税款")
             elif skill_id == "company-risk-review":
-                add(company, f"{label} 风险披露", "风险因素中经营、监管、供应链和财务暴露；区分潜在风险、已发生事件及公司披露的应对")
+                add(company, f"{label} 风险披露", "风险因素 经营风险 监管风险 供应链风险 财务暴露")
             elif skill_id == "company-business-overview":
-                add(company, f"{label} 业务资料", "主要产品与服务、付费客户、收费方式、销售渠道及主要市场")
+                add(company, f"{label} 业务资料", "主要产品 服务 付费客户 收费方式 销售渠道 主要市场")
+            elif skill_id == "financial-disclosure-analysis":
+                add(company, f"{label} 财务披露资料", "财务报表附注 会计政策 MD&A 管理层讨论")
             elif skill_id == "company-event-timeline":
-                add(company, f"{label} 事件资料", "日期范围内公司公告及新闻事件，保留事件状态与可核验日期，不声称全量新闻")
+                add(company, f"{label} 事件资料", "公司公告 新闻事件 事件状态 发生日期 公告日期")
             elif skill_id == "filing-change-comparison":
                 for position, filing in zip(("旧版", "新版"), p["filings"]):
-                    add(company, f"{label} {position} {filing['period']} 片段", "相同主题的风险因素和 MD&A 原文，不根据检索缺失推断新增或删除", filing=filing)
+                    add(company, f"{label} {position} {filing['period']} 片段", "风险因素 MD&A 披露变化", filing=filing)
             elif skill_id == "debt-liquidity-review":
-                add(company, f"{label} 债务披露", "债务定义、债务到期与偿付安排，标明报告期间，不计算未实现比率")
-                add(company, f"{label} 流动性披露", "现金可用性、受限现金、授信条件与融资契约，不判断已满足全部契约")
+                add(company, f"{label} 债务披露", "债务定义 债务到期 偿付安排")
+                add(company, f"{label} 流动性披露", "现金可用性 受限现金 授信条件 融资契约")
             elif skill_id == "company-research-brief":
-                add(company, f"{label} 业务资料", "公司业务、收入来源、产品和客户")
-                add(company, f"{label} 风险披露", "公司披露的主要经营与监管风险，区分潜在情景和已发生事项")
+                add(company, f"{label} 业务资料", "公司业务 收入来源 产品 客户")
+                add(company, f"{label} 风险披露", "经营风险 监管风险")
                 if p["explanation_requested"]:
-                    add(company, f"{label} 业绩说明", "对应年度 MD&A 中的业绩变化说明，不推定缺证据的原因")
+                    add(company, f"{label} 业绩说明", "MD&A 年度业绩变化 管理层说明")
         return searches
 
     @staticmethod
@@ -771,7 +823,7 @@ class SkillWorkflowExecutor:
                          parts: list[str], sections: list[dict]) -> None:
         heading = search["heading"]
         bodies, pdf_bodies, sources = [], [], []
-        for item in evidence[:8]:
+        for item in evidence:
             duplicate = next((c for c in result.citations if c["source"] == item["source"] and c["text"] == item["text"]), None)
             if duplicate:
                 citation = duplicate
@@ -779,12 +831,20 @@ class SkillWorkflowExecutor:
                 citation = {"id": len(result.citations) + 1, "source": item["source"], "text": item["text"]}
                 result.citations.append(citation)
                 result.evidence_used.append(item["text"])
+            # Preserve provenance separately from the generated note. Team and
+            # acceptance consumers keep exact quotes as their evidence channel.
+            if item not in result.validation.setdefault("evidence", []):
+                result.validation["evidence"].append(deepcopy(item))
             source = item["source"].replace("\n", " ")
             label = f"[{citation['id']}] {source}"
             public_date = "、".join(item["publication_dates"]) or "未核验"
-            bodies.append(f"引用 [{citation['id']}] · 公开日期：{public_date}\n\n" + quote_markdown(item["text"]))
-            pdf_bodies.append(f"{label}；公开日期：{public_date}\n{item['text']}")
+            summary = item.get("summary", "")
+            bodies.append(f"引用 [{citation['id']}] · 公开日期：{public_date}\n\n"
+                          + ("处理笔记：\n\n" + quote_markdown(summary) + "\n\n原文：\n\n" if summary else "")
+                          + quote_markdown(item["text"]))
+            pdf_bodies.append(f"{label}；公开日期：{public_date}\n"
+                              + (f"处理笔记：{summary}\n原文：" if summary else "") + item['text'])
             sources.append(label)
-        note = "以下为实际引用片段，不是财务计算器核验结果；仅据片段不能确认全部事实、因果或最新性。"
+        note = "以下为分批处理的来源笔记及精确原文引用；笔记是模型归纳，不是财务计算器核验结果，也不证明因果或最新性。"
         parts.append(f"## {heading}\n\n{note}\n\n" + "\n\n".join(bodies))
         sections.append({"heading": heading, "body": note + "\n\n" + "\n\n".join(pdf_bodies), "citations": sources})

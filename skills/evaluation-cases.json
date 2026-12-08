@@ -168,7 +168,7 @@
         ],
         "calls": [
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]
@@ -353,7 +353,7 @@
             }
           },
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]
@@ -433,7 +433,7 @@
         ],
         "calls": [
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]
@@ -481,13 +481,13 @@
         ],
         "calls": [
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]
           },
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]
@@ -568,7 +568,7 @@
         ],
         "calls": [
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]
@@ -730,7 +730,7 @@
             }
           },
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]
@@ -809,13 +809,13 @@
             }
           },
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]
           },
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]
@@ -909,13 +909,13 @@
             }
           },
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]
           },
           {
-            "name": "search_knowledge_base",
+            "name": "rag",
             "argument_checks": [
               "仅使用 query；包含实际目标公司、相关期间和研究主题。"
             ]

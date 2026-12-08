@@ -61,9 +61,20 @@ def load_skill_catalog(config=settings) -> dict[str, SkillDefinition]:
     """
     if not config.intent_skill_files:
         raise ValueError("INTENT_SKILL_FILES must not be empty")
+    return _load_skill_files(config.intent_skill_files)
+
+
+def load_team_skill_catalog(config=settings) -> dict[str, SkillDefinition]:
+    """Add configured internal member capabilities without adding public routes."""
+    if not config.intent_skill_files:
+        raise ValueError("INTENT_SKILL_FILES must not be empty")
+    return _load_skill_files([*config.intent_skill_files, *config.team_skill_files])
+
+
+def _load_skill_files(filenames: list[str]) -> dict[str, SkillDefinition]:
     catalog: dict[str, SkillDefinition] = {}
     paths: set[Path] = set()
-    for filename in config.intent_skill_files:
+    for filename in filenames:
         path = _skill_path(filename)
         resolved = path.resolve()
         if resolved in paths:
@@ -101,7 +112,7 @@ def load_skill_catalog(config=settings) -> dict[str, SkillDefinition]:
 
 def load_skill_instructions(skill_id: str | None = None) -> str:
     if skill_id is not None:
-        catalog = load_skill_catalog()
+        catalog = load_team_skill_catalog()
         if not isinstance(skill_id, str) or skill_id not in catalog:
             raise ValueError("Unknown skill identifier")
         skill = catalog[skill_id]

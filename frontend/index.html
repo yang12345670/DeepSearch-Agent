@@ -171,6 +171,37 @@
         padding: 18px 20px 16px;
         border-bottom: 1px solid var(--line);
         background: linear-gradient(180deg, #fff9fb 0%, #ffffff 100%);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px 16px;
+      }
+
+      .access-account {
+        color: var(--muted);
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+
+      .access-account a,
+      .access-account button {
+        margin-left: 8px;
+        white-space: nowrap;
+      }
+
+      .access-account button {
+        font: inherit;
+      }
+
+      .container[hidden] { display: none; }
+
+      .access-notice {
+        padding: 10px 20px;
+        border-bottom: 1px solid var(--line);
+        background: #fffbeb;
+        color: #92400e;
+        font-size: 13px;
       }
 
       .brand {
@@ -765,6 +796,29 @@
       .acceptance-complete { background: #dcfce7; color: #166534; }
       .acceptance-partial, .acceptance-clarify { background: #fef3c7; color: #92400e; }
       .acceptance-blocked { background: #fee2e2; color: #991b1b; }
+      .collaboration-panel { margin-top: 14px; border-top: 1px solid #e2e8f0; padding-top: 10px; font-size: 13px; }
+      .collaboration-panel summary { cursor: pointer; font-weight: 600; color: #334155; }
+      .collaboration-panel h3 { margin: 14px 0 6px; font-size: inherit; }
+      .collaboration-panel ul { margin: 0; padding-inline-start: 20px; }
+      .collaboration-panel li + li { margin-top: 8px; }
+      .collaboration-panel p { margin: 4px 0; }
+      .collaboration-body { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .execution-summary { margin: 8px 0 14px; padding: 9px 12px; border-radius: 9px; background: #f8fafc; color: #475569; font-size: 12px; overflow-wrap: anywhere; }
+      .execution-summary dl { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: 5px 8px; margin: 0; }
+      .execution-summary dt { color: #64748b; }
+      .execution-summary dd { margin: 0; }
+      .execution-summary details { margin-top: 8px; }
+      .execution-summary summary { cursor: pointer; }
+      .execution-summary p { margin: 7px 0; }
+      .execution-summary ul { margin: 7px 0; padding-inline-start: 20px; }
+      .execution-summary li + li { margin-top: 5px; }
+      .stream-error { color: #991b1b; margin: 10px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+      .task-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+      .task-status { flex: 1 1 210px; color: #6b7280; font-size: 12px; line-height: 1.6; }
+      .task-controls button { border: 1px solid #e5cbd4; border-radius: 8px; background: #fff8fa; color: #755363; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 12px; }
+      .task-controls button:disabled { opacity: .55; cursor: default; }
+      .task-controls button:focus-visible { outline: 2px solid #bc6685; outline-offset: 2px; }
+      .task-connection { padding: 8px 24px; color: #755363; font-size: 12px; }
     </style>
     <link rel="stylesheet" href="/assets/answers.css" />
     <link rel="stylesheet" href="/assets/memory.css" />
@@ -796,7 +850,16 @@
           </div>
           <h1>yang agent</h1>
         </div>
+        <div class="access-account" id="accessAccount" hidden>
+          <span id="accessEmail"></span>
+          <a id="accessLogout" hidden>退出登录</a>
+          <button id="nativeLogout" type="button" hidden>退出登录</button>
+          <span id="logoutError" role="status" hidden></span>
+        </div>
       </header>
+      <div class="access-notice" id="accessNotice" role="alert" hidden>
+        <span>登录已过期。</span><a href="/">重新登录</a>
+      </div>
 
       <!-- Toolbar -->
       <nav class="toolbar">
@@ -809,13 +872,6 @@
             <line x1="8" y1="10" x2="16" y2="10"></line>
           </svg>
           Knowledge Base
-        </button>
-        <button class="toolbar-btn active" id="ragToggleBtn" type="button" title="点击切换是否使用 RAG 知识库">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"></circle>
-            <path d="M9 12l2 2 4-4"></path>
-          </svg>
-          <span id="ragToggleLabel">RAG: 开</span>
         </button>
       </nav>
 
@@ -846,6 +902,8 @@
         <span>Thinking... <span id="thinkingTimer">0.0s</span></span>
       </div>
 
+      <div class="task-connection" id="taskConnection" role="status" aria-live="polite" hidden></div>
+
       <footer class="footer">
         <input id="queryInput" type="text" placeholder="Ask me anything..." />
         <button id="sendBtn" type="button">Send</button>
@@ -854,14 +912,15 @@
     </main>
 
     <script src="config.js"></script>
+    <script src="/assets/access.js"></script>
     <script src="/assets/memory.js" defer></script>
     <script src="/assets/vendor/marked.umd.js"></script>
     <script src="/assets/vendor/purify.min.js"></script>
     <script src="/assets/answer-renderer.js"></script>
     <script>
-      if (!window.DEEPSEARCH_CONFIG) {
+      if (!window.DEEPSEARCH_CONFIG || !window.DeepSearchAccess) {
         const configError = document.createElement("p");
-        configError.textContent = "无法加载服务配置。请运行 python main.py，然后打开后端地址（端口由 .env 的 SERVER_PORT 配置）。";
+        configError.textContent = "无法加载服务配置。请刷新页面，或从后端服务地址重新打开页面。";
         configError.setAttribute("role", "alert");
         document.getElementById("chat").appendChild(configError);
         document.getElementById("sendBtn").disabled = true;
@@ -869,38 +928,22 @@
         throw new Error("Missing server configuration: open the UI served by python main.py.");
       }
       const API_BASE = window.DEEPSEARCH_CONFIG.API_BASE.replace(/\/+$/, "");
-      const API_URL = API_BASE + "/chat";
-      var SESSION_ID = localStorage.getItem("deepsearch_current_session") || "";
-      const savedRagPreference = localStorage.getItem("deepsearch_use_rag");
-      var USE_RAG = savedRagPreference === null
-        ? window.DEEPSEARCH_CONFIG.defaultUseRag
-        : savedRagPreference !== "false";
-
-      // ---- RAG Toggle ----
-      const ragToggleBtn = document.getElementById("ragToggleBtn");
-      const ragToggleLabel = document.getElementById("ragToggleLabel");
-      function applyRagToggle() {
-        if (USE_RAG) {
-          ragToggleBtn.classList.add("active");
-          ragToggleLabel.textContent = "RAG: 开";
-        } else {
-          ragToggleBtn.classList.remove("active");
-          ragToggleLabel.textContent = "RAG: 关";
-        }
-      }
-      applyRagToggle();
-      ragToggleBtn.addEventListener("click", function () {
-        USE_RAG = !USE_RAG;
-        localStorage.setItem("deepsearch_use_rag", USE_RAG ? "true" : "false");
-        applyRagToggle();
-      });
+      const sessionStorageKey = DeepSearchAccess.storageKey("deepsearch_current_session");
+      var SESSION_ID = localStorage.getItem(sessionStorageKey) || "";
+      const DURABLE_TASKS = window.DEEPSEARCH_CONFIG.executionBackend === "temporal";
+      const taskPollMs = Math.max(250, Math.min(10000, Number(window.DEEPSEARCH_CONFIG.taskPollMs) || 1000));
+      var taskAttachment = null;
+      var taskDiscoveryTimer = null;
+      var historyRequest = 0;
+      var deliveredTaskIds = new Set();
 
       // ---- Session Management ----
       const sessionListEl = document.getElementById("sessionList");
       const newChatBtn = document.getElementById("newChatBtn");
 
       function generateId() {
-        return "s_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7);
+        const values = crypto.getRandomValues(new Uint32Array(4));
+        return "s_" + Array.from(values, value => value.toString(16).padStart(8, "0")).join("");
       }
 
       function getDateGroup(isoStr) {
@@ -916,7 +959,7 @@
       }
 
       function renderSessionList(sessions, activeId) {
-        sessionListEl.innerHTML = "";
+        sessionListEl.replaceChildren();
         var groups = {};
         sessions.forEach(function (s) {
           var g = getDateGroup(s.last_active);
@@ -931,21 +974,30 @@
           groups[label].forEach(function (s) {
             var item = document.createElement("div");
             item.className = "session-item" + (s.session_id === activeId ? " active" : "");
-            item.innerHTML =
-              '<span class="session-title">' + (s.title || "New Chat") + "</span>" +
-              '<span class="session-actions">' +
-                '<span class="session-rename" data-id="' + s.session_id + '" title="Rename">&#9998;</span>' +
-                '<span class="session-delete" data-id="' + s.session_id + '" title="Delete">&times;</span>' +
-              "</span>";
+            var title = document.createElement("span");
+            title.className = "session-title";
+            title.textContent = s.title || "New Chat";
+            var actions = document.createElement("span");
+            actions.className = "session-actions";
+            var rename = document.createElement("span");
+            rename.className = "session-rename";
+            rename.title = "Rename";
+            rename.textContent = "✎";
+            var remove = document.createElement("span");
+            remove.className = "session-delete";
+            remove.dataset.id = s.session_id;
+            remove.title = "Delete";
+            remove.textContent = "×";
+            actions.append(rename, remove);
+            item.append(title, actions);
             item.addEventListener("click", function (e) {
-              if (e.target.classList.contains("session-delete")) return;
-              if (e.target.classList.contains("session-rename")) return;
+              if (actions.contains(e.target) || e.target.matches("input")) return;
               switchSession(s.session_id);
             });
-            item.querySelector(".session-delete").addEventListener("click", function () {
+            remove.addEventListener("click", function () {
               deleteSession(s.session_id);
             });
-            item.querySelector(".session-rename").addEventListener("click", function () {
+            rename.addEventListener("click", function () {
               startRename(item, s);
             });
             sessionListEl.appendChild(item);
@@ -977,12 +1029,16 @@
           titleSpan.style.display = "";
           actionsSpan.style.display = "";
           session.title = newTitle;
-          // Save to backend
-          fetch(API_BASE + "/chat/sessions/" + session.session_id, {
+          if (newTitle === oldTitle) return;
+          fetch(API_BASE + "/chat/sessions/" + encodeURIComponent(session.session_id), {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ title: newTitle }),
+          }).then(function (response) {
+            if (!response.ok) throw new Error("HTTP " + response.status);
           }).catch(function (err) {
+            titleSpan.textContent = oldTitle;
+            session.title = oldTitle;
             console.error("rename failed:", err);
           });
         }
@@ -998,6 +1054,7 @@
         var skipHistory = (opts && opts.skipHistory) || false;
         try {
           var resp = await fetch(API_BASE + "/chat/sessions");
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
           var data = await resp.json();
           var sessions = data.sessions || [];
           if (!SESSION_ID) {
@@ -1009,6 +1066,7 @@
               title: "New Chat",
               last_active: new Date().toISOString(),
             }], SESSION_ID);
+            if (DURABLE_TASKS && !skipHistory) await loadHistory(SESSION_ID);
             return;
           }
           // If current session not in list, it might be a new unsaved session —
@@ -1026,32 +1084,45 @@
             await loadHistory(SESSION_ID);
           }
         } catch (err) {
+          if (err.status === 401) return;
           console.error("loadSessions failed:", err);
           // Offline fallback: create local session
-          if (!SESSION_ID) { SESSION_ID = generateId(); localStorage.setItem("deepsearch_current_session", SESSION_ID); }
+          if (!SESSION_ID) { SESSION_ID = generateId(); localStorage.setItem(sessionStorageKey, SESSION_ID); }
+          if (DURABLE_TASKS && !skipHistory) await loadHistory(SESSION_ID);
         }
       }
 
       async function loadHistory(sid) {
-        chatEl.innerHTML = "";
+        const version = ++historyRequest;
+        detachDurableTask();
+        deliveredTaskIds = new Set();
+        chatEl.replaceChildren();
+        if (DURABLE_TASKS) sendBtn.disabled = true;
         try {
-          var resp = await fetch(API_BASE + "/chat/history/" + sid);
-          var data = await resp.json();
-          (data.messages || []).forEach(function (m) {
-            if (m.role === "user") {
-              addUserMessage(m.content);
-            } else {
-              addAIMessage({ answer: m.content, debug_trace: "", evidence_used: [] });
-            }
-          });
+          var resp = await fetch(API_BASE + "/chat/history/" + encodeURIComponent(sid));
+          if (sid !== SESSION_ID || version !== historyRequest) return;
+          if (resp.status !== 404) {
+            if (!resp.ok) throw new Error("History unavailable");
+            var data = await resp.json();
+            if (sid !== SESSION_ID || version !== historyRequest) return;
+            (data.messages || []).forEach(function (m) {
+              if (m.role === "user") {
+                addUserMessage(m.content);
+              } else {
+                addAIMessage({ answer: m.content, debug_trace: "", evidence_used: [], fromHistory: true,
+                  ...(m.run_id ? { run_id: m.run_id } : {}) });
+              }
+            });
+          }
         } catch (err) {
-          console.error("loadHistory failed:", err);
+          if (err.status === 401 || window.DeepSearchAccess.sessionSignal?.aborted) return;
         }
+        if (DURABLE_TASKS && sid === SESSION_ID && version === historyRequest) await discoverDurableTask(sid, version);
       }
 
       async function switchSession(sid) {
         SESSION_ID = sid;
-        localStorage.setItem("deepsearch_current_session", sid);
+        localStorage.setItem(sessionStorageKey, sid);
         // Update sidebar active state
         sessionListEl.querySelectorAll(".session-item").forEach(function (el) {
           el.classList.remove("active");
@@ -1063,9 +1134,12 @@
       }
 
       async function createNewSession() {
+        ++historyRequest;
+        detachDurableTask();
+        deliveredTaskIds = new Set();
         var id = generateId();
         SESSION_ID = id;
-        localStorage.setItem("deepsearch_current_session", id);
+        localStorage.setItem(sessionStorageKey, id);
         chatEl.innerHTML = "";
         // Session will be created on first message via /chat endpoint
       }
@@ -1073,9 +1147,11 @@
       async function deleteSession(sid) {
         if (!confirm("Delete this conversation?")) return;
         try {
-          await fetch(API_BASE + "/chat/sessions/" + sid, { method: "DELETE" });
+          const response = await fetch(API_BASE + "/chat/sessions/" + encodeURIComponent(sid), { method: "DELETE" });
+          if (!response.ok && response.status !== 404) throw new Error("HTTP " + response.status);
         } catch (err) {
           console.error("deleteSession failed:", err);
+          return;
         }
         // Remove the item from sidebar immediately
         sessionListEl.querySelectorAll(".session-item").forEach(function (el) {
@@ -1098,7 +1174,7 @@
             switchSession(firstItem.dataset.id);
           } else {
             SESSION_ID = "";
-            localStorage.removeItem("deepsearch_current_session");
+            localStorage.removeItem(sessionStorageKey);
             chatEl.innerHTML = "";
             await createNewSession();
             await loadSessions();
@@ -1109,7 +1185,7 @@
       newChatBtn.addEventListener("click", async function () {
         await createNewSession();
         // Don't call loadSessions() here — the new session doesn't exist
-        // in Supabase yet (created on first message), so loadSessions would
+        // on the backend yet (created on first message), so loadSessions would
         // overwrite SESSION_ID with an old session.
         // Instead, just prepend the new session in the sidebar UI.
         var placeholder = {
@@ -1136,6 +1212,7 @@
       const chatEl = document.getElementById("chat");
       const inputEl = document.getElementById("queryInput");
       const sendBtn = document.getElementById("sendBtn");
+      if (DURABLE_TASKS) sendBtn.disabled = true;
 
       // ---- Knowledge Base Upload ----
       const knowledgeBtn = document.getElementById("knowledgeBtn");
@@ -1193,23 +1270,23 @@
       }
 
       function renderFileList() {
-        fileListEl.innerHTML = "";
+        fileListEl.replaceChildren();
         selectedFiles.forEach(function (f, idx) {
           var tag = document.createElement("span");
           tag.className = "file-tag";
-          tag.innerHTML = f.name + ' <span class="remove-file" data-idx="' + idx + '">&times;</span>';
+          tag.textContent = f.name + " ";
+          var remove = document.createElement("span");
+          remove.className = "remove-file";
+          remove.textContent = "×";
+          remove.addEventListener("click", function () {
+            removeFile(idx);
+          });
+          tag.append(remove);
           fileListEl.appendChild(tag);
         });
         uploadBtn.disabled = selectedFiles.length === 0;
         uploadStatus.textContent = "";
         uploadStatus.className = "upload-status";
-
-        // Bind remove buttons
-        fileListEl.querySelectorAll(".remove-file").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            removeFile(parseInt(btn.dataset.idx));
-          });
-        });
       }
 
       // Clear
@@ -1221,16 +1298,22 @@
       function setUploadStatus(type, message) {
         uploadStatus.className = "upload-status " + type;
         if (type === "loading") {
-          uploadStatus.innerHTML = '<div class="spinner"></div><span>' + message + "</span>";
+          uploadStatus.innerHTML = '<div class="spinner"></div>';
         } else if (type === "success") {
           uploadStatus.innerHTML =
-            '<span class="status-icon success-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>' +
-            "<span>" + message + "</span>";
+            '<span class="status-icon success-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg></span>';
         } else if (type === "error") {
           uploadStatus.innerHTML =
-            '<span class="status-icon error-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></span>' +
-            "<span>" + message + "</span>";
+            '<span class="status-icon error-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></span>';
         }
+        const label = document.createElement("span");
+        label.textContent = message;
+        uploadStatus.append(label);
+      }
+
+      async function requestError(response) {
+        const data = await response.json().catch(() => null);
+        return new Error(typeof data?.detail === "string" ? data.detail : "HTTP " + response.status);
       }
 
       // Upload
@@ -1252,14 +1335,14 @@
           });
 
           if (!resp.ok) {
-            throw new Error("HTTP " + resp.status);
+            throw await requestError(resp);
           }
 
           var data = await resp.json();
           if (data.success) {
-            setUploadStatus("success", data.message);
             selectedFiles = [];
             renderFileList();
+            setUploadStatus("success", data.message);
           } else {
             setUploadStatus("error", data.message);
           }
@@ -1297,13 +1380,137 @@
         return text.trim();
       }
 
+      var skillLabels = {
+        "sec-annual-financial-analysis": "公司年度财务分析", "earnings-change-explanation": "业绩变化解释",
+        "peer-company-comparison": "同业公司比较", "cash-flow-quality": "现金流质量分析",
+        "debt-liquidity-review": "偿债与流动性评估", "company-business-overview": "公司业务概览",
+        "company-risk-review": "公司风险资料评估", "filing-change-comparison": "申报文件变化比较",
+        "company-event-timeline": "公司事件时间线", "company-research-brief": "公司研究简报"
+      };
+
+      function metadataLabel(labels, key, fallback) {
+        return typeof key === "string" && Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : fallback;
+      }
+
+      function responseIntent(data) {
+        return Object.prototype.hasOwnProperty.call(data, "intent") ? data.intent : data.routing;
+      }
+
       function responseLabel(data) {
-        if (data.routing && data.routing.status === "clarify") return "需要补充信息";
-        if (data.routing && data.routing.status === "skill") {
+        var intent = responseIntent(data);
+        if (intent && intent.status === "clarify") return "需要补充信息";
+        if (data.execution && data.execution.strategy === "team") return "协作分析";
+        var skillId = intent && (typeof intent.route === "string" ? intent.route : intent.status === "skill" ? intent.skill_id : null);
+        if (skillId && Object.prototype.hasOwnProperty.call(skillLabels, skillId)) {
           if (data.workflow_status === "blocked") return "需要补充信息";
-          return "财务分析";
+          if (["company-business-overview", "company-risk-review", "filing-change-comparison", "company-event-timeline"].includes(skillId)) return "文档研究";
+          if (["sec-annual-financial-analysis", "earnings-change-explanation", "peer-company-comparison", "cash-flow-quality", "debt-liquidity-review"].includes(skillId)) return "财务分析";
         }
         return "分析结果";
+      }
+
+      // A route selects an entry point; a plan is not evidence that work happened.
+      function executionSummary(data, live) {
+        var intent = responseIntent(data);
+        var plan = data.execution && typeof data.execution === "object" ? data.execution : null;
+        var roles = { finance: "财务", documents: "文档", risk: "风险" };
+        var strategies = { single_skill: "单 Skill 工作流", team: "多 Agent 协作", rag: "知识库问答", chat: "直接对话", archive: "研究档案查询", clarify: "补充信息", react: "ReAct 工具执行" };
+        var states = { complete: "已完成", completed: "已完成", partial: "部分完成", blocked: "受阻", clarify: "待补充信息", failed: "失败", cancelled: "已取消", running: "进行中", pending: "等待执行" };
+        var panel = document.createElement("section");
+        panel.className = "execution-summary";
+        panel.setAttribute("aria-label", "请求路由、执行方式与实际状态");
+        var summary = document.createElement("dl");
+        panel.appendChild(summary);
+
+        function addText(parent, tag, text) {
+          var element = document.createElement(tag);
+          element.textContent = text;
+          parent.appendChild(element);
+          return element;
+        }
+
+        function field(key, title, text) {
+          addText(summary, "dt", title);
+          addText(summary, "dd", text).dataset.field = key;
+        }
+
+        var intentText = live ? "正在识别" : "未记录";
+        if ((plan && plan.source === "explicit") || intent === null) intentText = "显式模式（未执行意图识别）";
+        else if (intent && intent.source === "memory") intentText = "历史研究查询";
+        else if (intent && intent.source === "disabled") intentText = "意图识别未启用";
+        else if (intent && typeof intent.route === "string") intentText = metadataLabel({ team: "多 Agent 协作", general: "通用问答" }, intent.route, metadataLabel(skillLabels, intent.route, "未记录"));
+        else if (intent && intent.status === "skill") intentText = metadataLabel(skillLabels, intent.skill_id, "专项研究");
+        else if (intent && intent.status === "clarify") intentText = "需要补充信息";
+        else if (intent && intent.status === "general") intentText = "通用请求";
+        if (intent && !(plan && plan.source === "explicit")) {
+          var intentSource = metadataLabel({ jev: "Jev", llm_fallback: "模型补充判断" }, intent.source, "");
+          if (intentSource) intentText += " · " + intentSource;
+        }
+        field("intent", "请求路由", intentText);
+
+        var executionText = plan ? metadataLabel(strategies, plan.strategy, "未记录") : live ? "等待执行方案" : "执行方式未记录";
+        if (plan && plan.strategy === "single_skill") executionText += " · " + metadataLabel(skillLabels, plan.skill_id, "专项研究");
+        if (plan && plan.source === "explicit") executionText += " · 显式指定";
+        field("execution", "执行方式", executionText);
+
+        var progress = data.progress;
+        var actual = metadataLabel(states, data.workflow_status, "");
+        if (!actual && data.collaboration) actual = metadataLabel(states, data.collaboration.status, "");
+        if (!actual && live && progress && typeof progress === "object") {
+          var phase = metadataLabel({ running: "执行", tool: "工具调用", evidence: "证据分批处理", member: "成员执行", review: "交叉复核", synthesis: "汇总" }, progress.phase, "执行");
+          var state = metadataLabel({ running: "进行中", completed: "已完成", partial: "未全部完成", failed: "失败" }, progress.status, "进行中");
+          var role = metadataLabel(roles, progress.agent, "");
+          actual = (role ? role + " · " : "") + phase + " · " + state;
+          if (progress.phase === "tool" && typeof progress.tool === "string") actual += " · " + progress.tool;
+          if (progress.phase === "evidence" && Number.isInteger(progress.processed_segments) && Number.isInteger(progress.total_segments)) actual += " · " + progress.processed_segments + "/" + progress.total_segments + " 段";
+          if (progress.phase === "evidence" && Number.isInteger(progress.refinement_attempt) && Number.isInteger(progress.refinement_max)) actual += " · 修复 " + progress.refinement_attempt + "/" + progress.refinement_max;
+        }
+        if (!actual) actual = live ? "等待执行" : "状态未记录";
+        var calls = Array.isArray(data.tool_calls) ? data.tool_calls.filter(function (call) { return call && typeof call === "object"; }) : null;
+        if (calls) actual += " · " + calls.length + " 次工具调用";
+        field("actual", "实际状态", actual);
+        if (live) summary.querySelector('[data-field="actual"]').setAttribute("aria-live", "polite");
+
+        if (plan) {
+          var details = document.createElement("details");
+          details.className = "execution-plan";
+          addText(details, "summary", "查看执行计划");
+          addText(details, "p", "执行方式来源：" + metadataLabel({ jev: "Jev", llm_fallback: "模型补充判断", policy: "系统策略", planner: "模型判断", explicit: "显式指定" }, plan.source, "未记录"));
+          if (plan.strategy === "team" && (plan.source === "jev" || plan.source === "llm_fallback")) {
+            addText(details, "p", "任务分工：由模型拆分，并通过范围校验；Jev 不分配成员和工具。");
+          } else if (plan.strategy === "single_skill" && (plan.source === "jev" || plan.source === "llm_fallback")) {
+            addText(details, "p", "执行路径：直接运行 Skill。");
+          }
+          if (typeof plan.decision_summary === "string" && plan.decision_summary.trim()) {
+            addText(details, "p", (plan.strategy === "team" && (plan.source === "jev" || plan.source === "llm_fallback") ? "分工说明：" : "计划说明：") + plan.decision_summary);
+          }
+          if (typeof plan.fallback_reason === "string" && plan.fallback_reason) {
+            addText(details, "p", metadataLabel({ planner_scope_rejected: "分工超出本次请求范围，已回退至单工作流。", team_disabled: "团队执行未启用，已回退至单工作流。" }, plan.fallback_reason, "执行方案未通过校验或暂不可用，已回退至系统允许的执行方式。"));
+          }
+          var tasks = plan.strategy === "team" && Array.isArray(plan.tasks) ? plan.tasks.filter(function (task) { return task && typeof task === "object"; }) : [];
+          if (tasks.length) {
+            addText(details, "p", "计划分工：" + tasks.length + " 位成员；实际参与与完成情况见工作记录。");
+            var list = document.createElement("ul");
+            tasks.forEach(function (task) {
+              var item = addText(list, "li", metadataLabel(roles, task.agent, "未知成员") + " · " + metadataLabel(skillLabels, task.skill_id, "专项研究"));
+              if (typeof task.objective === "string" && task.objective) addText(item, "p", task.objective);
+            });
+            details.appendChild(list);
+          }
+          panel.appendChild(details);
+        }
+        if (calls && calls.length) {
+          var tools = document.createElement("details");
+          tools.className = "execution-tools";
+          addText(tools, "summary", "查看实际工具调用（" + calls.length + "）");
+          var list = document.createElement("ul");
+          calls.forEach(function (call) {
+            addText(list, "li", (typeof call.name === "string" ? call.name : "工具") + " · " + (call.error ? "失败" : "已调用"));
+          });
+          tools.appendChild(list);
+          panel.appendChild(tools);
+        }
+        return panel;
       }
 
       // Requirement coverage is separate from independent factual verification.
@@ -1368,9 +1575,118 @@
         return panel;
       }
 
+      function collaborationPanel(report, citations) {
+        if (!report || !Array.isArray(report.agents)) return null;
+        var roles = { finance: "财务", documents: "文档", risk: "风险" };
+        var states = { complete: "已完成", completed: "已完成", partial: "部分完成", blocked: "受阻",
+          cancelled: "已取消", failed: "失败", pending: "待处理", running: "进行中" };
+        var sourceIds = new Set((Array.isArray(citations) ? citations : []).filter(function (citation) {
+          return citation && Number.isSafeInteger(citation.id) && citation.id > 0;
+        }).map(function (citation) { return citation.id; }));
+
+        function label(labels, key) {
+          return typeof key === "string" && Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : "未知";
+        }
+
+        function entries(items) {
+          return Array.isArray(items) ? items.filter(function (item) { return item && typeof item === "object"; }) : [];
+        }
+
+        function addText(parent, tag, text) {
+          var element = document.createElement(tag);
+          element.textContent = text;
+          parent.appendChild(element);
+        }
+
+        function addGroup(title, items, render) {
+          if (!items.length) return;
+          addText(body, "h3", title);
+          var list = document.createElement("ul");
+          items.forEach(function (item) {
+            var row = document.createElement("li");
+            render(row, item);
+            list.appendChild(row);
+          });
+          body.appendChild(list);
+        }
+
+        function addEvidence(row, entry) {
+          var ids = new Set(Array.isArray(entry.citation_ids) ? entry.citation_ids : []);
+          var matching = Array.from(ids).filter(function (id) { return sourceIds.has(id); });
+          if (matching.length) {
+            var sources = document.createElement("p");
+            sources.textContent = "来源 ";
+            matching.forEach(function (id) {
+              var badge = document.createElement("button");
+              badge.type = "button";
+              badge.className = "cite-badge";
+              badge.dataset.cite = String(id);
+              badge.textContent = "[" + id + "]";
+              badge.title = "查看来源 " + id;
+              sources.appendChild(badge);
+            });
+            row.appendChild(sources);
+          }
+          var refs = Array.isArray(entry.evidence_ids) ? entry.evidence_ids.filter(function (id) {
+            return typeof id === "string";
+          }) : [];
+          if (refs.length) addText(row, "p", "证据编号：" + refs.join("、"));
+        }
+
+        var agents = entries(report.agents);
+        var exchanges = entries(report.exchanges);
+        var panel = document.createElement("details");
+        panel.className = "collaboration-panel";
+        addText(panel, "summary", "多 Agent 协作 · " + agents.length + " 位成员 · " + exchanges.length + " 次补证");
+        var body = document.createElement("div");
+        body.className = "collaboration-body";
+        panel.appendChild(body);
+        var rounds = Number.isInteger(report.rounds) && report.rounds > 0 ? " · " + report.rounds + " 轮" : "";
+        addText(body, "p", "协作状态：" + label(states, report.status) + rounds);
+        addText(body, "p", "以下为成员工作记录；研究结论与完成范围以最终回答及验收结果为准。");
+        addGroup("成员分工", agents, function (row, agent) {
+          addText(row, "strong", label(roles, agent.id) + " · " + label(states, agent.status));
+          if (typeof agent.objective === "string" && agent.objective) addText(row, "p", agent.objective);
+        });
+        addGroup("定向补证", exchanges, function (row, exchange) {
+          var answered = exchange.status === "answered";
+          addText(row, "strong", label(roles, exchange.sender) + " → " + label(roles, exchange.recipient)
+            + (answered ? " · 已回复" : " · 未回复"));
+          if (typeof exchange.question === "string" && exchange.question) addText(row, "p", "提问：" + exchange.question);
+          if (answered && typeof exchange.answer === "string" && exchange.answer) {
+            addText(row, "p", "回复：" + exchange.answer);
+          }
+          addEvidence(row, exchange);
+        });
+        addGroup("结论修订", entries(report.revisions), function (row, revision) {
+          addText(row, "strong", label(roles, revision.agent));
+          if (typeof revision.before === "string" && revision.before) addText(row, "p", "修订前：" + revision.before);
+          if (typeof revision.after === "string" && revision.after) addText(row, "p", "修订后：" + revision.after);
+          addEvidence(row, revision);
+        });
+        var limits = Array.isArray(report.limits) ? report.limits.filter(function (item) { return typeof item === "string"; }) : [];
+        addGroup("执行限制", limits, function (row, limit) { row.textContent = limit; });
+        return panel;
+      }
+
       /* ---- Render a structured AI response ---- */
       function addAIMessage(data, existingRow) {
         var answer = (data.answer || "").trim();
+
+        var metadataMatches = Array.from(answer.matchAll(/<!--CHAT_METADATA:([\s\S]*?)-->/g));
+        var metadataMatch = metadataMatches.length ? metadataMatches[metadataMatches.length - 1] : null;
+        if (metadataMatch) {
+          var trailing = metadataMatch.index + metadataMatch[0].length === answer.length;
+          try {
+            var metadata = JSON.parse(metadataMatch[1]);
+            if (data.fromHistory && trailing && metadata && typeof metadata === "object") {
+              ["artifacts", "intent", "routing", "execution", "workflow_status", "acceptance", "collaboration", "tool_calls", "run_id"].forEach(function (key) {
+                if (!Object.prototype.hasOwnProperty.call(data, key) && Object.prototype.hasOwnProperty.call(metadata, key)) data[key] = metadata[key];
+              });
+            }
+          } catch (e) {}
+          if (trailing) answer = answer.slice(0, metadataMatch.index).trim();
+        }
 
         // Extract embedded citations from stored content (<!--CITATIONS:[...]-->)
         var citeMatch = answer.match(/<!--CITATIONS:([\s\S]*?)-->/);
@@ -1380,18 +1696,7 @@
           }
           answer = answer.replace(/\n?<!--CITATIONS:[\s\S]*?-->/g, "").trim();
         }
-        var metadataMatches = Array.from(answer.matchAll(/<!--CHAT_METADATA:([\s\S]*?)-->/g));
-        var metadataMatch = metadataMatches.length ? metadataMatches[metadataMatches.length - 1] : null;
-        if (metadataMatch) {
-          try {
-            var metadata = JSON.parse(metadataMatch[1]);
-            data.artifacts = data.artifacts || metadata.artifacts;
-            data.routing = data.routing || metadata.routing;
-            data.workflow_status = data.workflow_status || metadata.workflow_status;
-            data.acceptance = data.acceptance || metadata.acceptance;
-          } catch (e) {}
-          answer = answer.replace(/\n?<!--CHAT_METADATA:[\s\S]*?-->/g, "").trim();
-        }
+        if (metadataMatch) answer = answer.replace(/\n?<!--CHAT_METADATA:[\s\S]*?-->/g, "").trim();
 
         var isFallback = false;
         if (!answer) {
@@ -1413,6 +1718,10 @@
 
         const row = existingRow || document.createElement("div");
         row.className = "row ai";
+        if (typeof data.run_id === "string" && data.run_id) {
+          row.dataset.runId = data.run_id;
+          deliveredTaskIds.add(data.run_id);
+        }
         row.replaceChildren();
 
         const bubble = document.createElement("div");
@@ -1422,25 +1731,9 @@
         if (data._elapsed) {
           const badge = document.createElement("div");
           badge.className = "time-badge";
-          badge.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>' + data._elapsed + "s";
+          badge.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>';
+          badge.append(data._elapsed + "s");
           bubble.appendChild(badge);
-        }
-
-        // 1. Collapsible debug trace panel
-        if (debugTrace) {
-          const details = document.createElement("details");
-          details.className = "debug-panel";
-
-          const summary = document.createElement("summary");
-          summary.textContent = "查看执行过程";
-          details.appendChild(summary);
-
-          const body = document.createElement("div");
-          body.className = "trace-body";
-          body.textContent = debugTrace;
-          details.appendChild(body);
-
-          bubble.appendChild(details);
         }
 
         // 2. Final answer — clean residual tags and render citation badges
@@ -1448,7 +1741,7 @@
           .replace(/\[EVIDENCE_USED\][\s\S]*/g, "")
           .replace(/\[\/FINAL_ANSWER\]/g, "")
           .replace(/\[FINAL_ANSWER\]/g, "")
-          .replace(/\[DEBUG_TRACE_START\][\s\S]*?\[DEBUG_TRACE_END\]/g, "")
+          .replace(/\[DEBUG_TRACE_START\][\s\S]*?(?:\[DEBUG_TRACE_END\]|$)/g, "")
           .trim();
 
         const answerSection = document.createElement("div");
@@ -1458,6 +1751,17 @@
         answerLabel.className = "answer-label";
         answerLabel.textContent = isFallback ? "暂时无法生成回答" : responseLabel(data);
         answerSection.appendChild(answerLabel);
+        answerSection.appendChild(executionSummary(data, false));
+        if (typeof data.run_id === 'string' && data.run_id) {
+          var traceReference = document.createElement('details');
+          traceReference.className = 'trace-reference';
+          var traceLabel = document.createElement('summary');
+          traceLabel.textContent = '任务编号';
+          var traceCode = document.createElement('code');
+          traceCode.textContent = data.run_id;
+          traceReference.append(traceLabel, traceCode);
+          answerSection.appendChild(traceReference);
+        }
         var acceptance = acceptancePanel(data.acceptance);
         if (acceptance) answerSection.appendChild(acceptance);
 
@@ -1465,6 +1769,8 @@
         answerDiv.className = "answer-text";
         DeepSearchMarkdown.render(answerDiv, cleanAnswer, data.citations || []);
         answerSection.appendChild(answerDiv);
+        var collaboration = collaborationPanel(data.collaboration, data.citations);
+        if (collaboration) answerSection.appendChild(collaboration);
 
         bubble.appendChild(answerSection);
 
@@ -1529,8 +1835,6 @@
           bubble.appendChild(evSection);
         }
 
-        var debugPanel = bubble.querySelector(".debug-panel");
-        if (debugPanel) bubble.appendChild(debugPanel);
         bubble.addEventListener("click", function (event) {
           var badge = event.target.closest("button.cite-badge");
           if (!badge) return;
@@ -1581,10 +1885,238 @@
         return ((Date.now() - startTime) / 1000).toFixed(2);
       }
 
+      // Task requests survive navigation and network loss. Only the Stop button requests cancellation.
+      function detachDurableTask() {
+        clearTimeout(taskDiscoveryTimer);
+        taskDiscoveryTimer = null;
+        if (taskAttachment) clearTimeout(taskAttachment.timer);
+        taskAttachment = null;
+        if (DURABLE_TASKS) {
+          sendBtn.disabled = false;
+          document.getElementById("taskConnection").hidden = true;
+        }
+      }
+
+      function taskIsTerminal(view) {
+        return ["completed", "cancelled", "failed"].includes(view.execution_status);
+      }
+
+      function attachmentIsCurrent(attachment) {
+        return attachment === taskAttachment && attachment.sessionId === SESSION_ID && !window.DeepSearchAccess.sessionSignal?.aborted;
+      }
+
+      async function taskRequest(path, method, body) {
+        var controller = new AbortController();
+        var sessionSignal = window.DeepSearchAccess.sessionSignal;
+        var endRequest = function () { controller.abort(); };
+        if (sessionSignal?.aborted) controller.abort();
+        else sessionSignal?.addEventListener("abort", endRequest, { once: true });
+        // This aborts only observation/submission transport, never the durable task.
+        var timeout = setTimeout(endRequest, 15000);
+        try {
+          var response = await fetch(API_BASE + path, {
+            method: method || "GET", cache: "no-store", signal: controller.signal,
+            ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {})
+          });
+          if (!response.ok) {
+            var error = new Error("Task request unavailable");
+            error.status = response.status;
+            throw error;
+          }
+          return await response.json();
+        } finally {
+          clearTimeout(timeout);
+          sessionSignal?.removeEventListener("abort", endRequest);
+        }
+      }
+
+      function taskControl(attachment) {
+        var section = attachment.row.querySelector(".answer-section");
+        var controls = section.querySelector(".task-controls");
+        if (!controls) {
+          controls = document.createElement("div");
+          controls.className = "task-controls";
+          var status = document.createElement("span");
+          status.className = "task-status";
+          status.setAttribute("role", "status");
+          status.setAttribute("aria-live", "polite");
+          controls.appendChild(status);
+          section.appendChild(controls);
+        }
+        var view = attachment.view;
+        var terminal = taskIsTerminal(view);
+        var labels = { submitting: "正在提交", queued: "等待执行", running: "运行中", waiting_retry: "等待继续", cancelling: "正在停止", completed: "已完成", failed: "已失败", cancelled: "已停止" };
+        var message = "任务执行：" + metadataLabel(labels, view.execution_status, "等待状态更新");
+        if (attachment.offline) message += " · 连接中断，正在重新连接；任务不会因此停止。";
+        else if (attachment.command) message += attachment.command.action === "cancel" ? " · 正在确认停止请求。" : " · 正在确认继续请求。";
+        else if (view.execution_status === "waiting_retry") message += " · 自动重试已暂停，可继续当前任务。";
+        else if (["running", "queued"].includes(view.execution_status)) message += " · 离开页面后任务会继续。";
+        controls.querySelector(".task-status").textContent = message;
+        ["cancel", "resume"].forEach(function (action) {
+          var button = controls.querySelector('[data-task-action="' + action + '"]');
+          var visible = action === "cancel" ? !terminal : view.execution_status === "waiting_retry";
+          if (!visible) { if (button) button.remove(); return; }
+          if (!button) {
+            button = document.createElement("button");
+            button.type = "button";
+            button.dataset.taskAction = action;
+            button.textContent = action === "cancel" ? "停止" : "继续";
+            button.setAttribute("aria-label", action === "cancel" ? "停止当前任务" : "继续当前任务");
+            button.addEventListener("click", function () { controlDurableTask(attachment, action); });
+            controls.appendChild(button);
+          }
+          button.disabled = !view.task_id || view.execution_status === "cancelling" || !!attachment.command && (action === "resume" || attachment.command.action === "cancel");
+        });
+      }
+
+      function renderDurableTask(attachment, view) {
+        if (!attachmentIsCurrent(attachment)) return;
+        attachment.view = view;
+        attachment.offline = false;
+        if (attachment.command && (taskIsTerminal(view) || view.execution_status === "cancelling" ||
+            attachment.command.action === "resume" && (view.execution_status !== "waiting_retry" || view.generation !== attachment.command.generation))) attachment.command = null;
+        if (view.execution_status === "completed" && view.result) {
+          if (!deliveredTaskIds.has(view.task_id)) addAIMessage({ ...view.result, run_id: view.task_id }, attachment.row);
+        } else {
+          var previous = attachment.row.querySelector(".execution-summary");
+          var next = executionSummary(view, !taskIsTerminal(view));
+          if (previous) {
+            ["execution-plan", "execution-tools"].forEach(function (name) {
+              var before = previous.querySelector("." + name), after = next.querySelector("." + name);
+              if (before && after) after.open = before.open;
+            });
+            previous.replaceWith(next);
+          }
+        }
+        taskControl(attachment);
+        if (taskIsTerminal(view)) {
+          clearTimeout(attachment.timer);
+          taskAttachment = null;
+          sendBtn.disabled = false;
+          loadSessions({ skipHistory: true });
+        }
+      }
+
+      function attachDurableTask(view, request) {
+        var row = document.createElement("div");
+        row.className = "row ai";
+        var bubble = document.createElement("div");
+        bubble.className = "bubble";
+        var section = document.createElement("div");
+        section.className = "answer-section";
+        var label = document.createElement("div");
+        label.className = "answer-label";
+        label.textContent = "任务进度";
+        section.append(label, executionSummary(view, true));
+        bubble.appendChild(section);
+        row.appendChild(bubble);
+        chatEl.appendChild(row);
+        var attachment = { sessionId: SESSION_ID, view: view, request: request, row: row, timer: null, busy: false, command: null };
+        taskAttachment = attachment;
+        sendBtn.disabled = true;
+        renderDurableTask(attachment, view);
+        return attachment;
+      }
+
+      function scheduleTaskPoll(attachment) {
+        clearTimeout(attachment.timer);
+        if (attachmentIsCurrent(attachment)) attachment.timer = setTimeout(pollDurableTask, taskPollMs);
+      }
+
+      async function pollDurableTask() {
+        var attachment = taskAttachment;
+        if (!attachment || attachment.busy || !attachmentIsCurrent(attachment)) return;
+        clearTimeout(attachment.timer);
+        attachment.busy = true;
+        try {
+          var view;
+          if (!attachment.view.task_id) {
+            view = await taskRequest("/tasks", "POST", attachment.request);
+          } else if (attachment.command && !attachment.command.sent) {
+            var command = attachment.command;
+            var body = command.action === "resume" ? { expected_generation: command.generation, command_id: command.id } : {};
+            view = await taskRequest("/tasks/" + encodeURIComponent(attachment.view.task_id) + "/" + command.action, "POST", body);
+            command.sent = true;
+          } else {
+            view = await taskRequest("/tasks/" + encodeURIComponent(attachment.view.task_id) + "?after=" + (Number(attachment.view.last_event_id) || 0));
+          }
+          if (attachmentIsCurrent(attachment)) renderDurableTask(attachment, view);
+        } catch (error) {
+          if (!attachmentIsCurrent(attachment) || error.status === 401) return;
+          if (error.status === 409 && attachment.command) attachment.command = null;
+          if (!attachment.view.task_id && [400, 403, 409, 422].includes(error.status)) {
+            // Admission was rejected; discover the server's active task before allowing another send.
+            attachment.row.remove();
+            taskAttachment = null;
+            await loadHistory(attachment.sessionId);
+            return;
+          }
+          if (error.status === 404 || error.status === 403) {
+            attachment.view.execution_status = "failed";
+            renderDurableTask(attachment, attachment.view);
+            return;
+          }
+          attachment.offline = true;
+          taskControl(attachment);
+        } finally {
+          attachment.busy = false;
+          scheduleTaskPoll(attachment);
+        }
+      }
+
+      async function controlDurableTask(attachment, action) {
+        if (!attachmentIsCurrent(attachment) || !attachment.view.task_id || taskIsTerminal(attachment.view)) return;
+        if (attachment.command && !(action === "cancel" && attachment.command.action === "resume")) return;
+        if (action === "resume" && attachment.view.execution_status !== "waiting_retry") return;
+        if (action === "cancel" && attachment.view.execution_status === "cancelling") return;
+        attachment.command = { action: action, generation: attachment.view.generation, id: generateId(), sent: false };
+        taskControl(attachment);
+        await pollDurableTask();
+      }
+
+      async function discoverDurableTask(sid, version) {
+        clearTimeout(taskDiscoveryTimer);
+        if (sid !== SESSION_ID || version !== historyRequest || window.DeepSearchAccess.sessionSignal?.aborted) return;
+        var connection = document.getElementById("taskConnection");
+        try {
+          var data = await taskRequest("/tasks?session_id=" + encodeURIComponent(sid));
+          if (sid !== SESSION_ID || version !== historyRequest) return;
+          connection.hidden = true;
+          var tasks = (Array.isArray(data.tasks) ? data.tasks : []).filter(function (view) { return view && view.session_id === sid && typeof view.task_id === "string"; });
+          tasks.sort(function (a, b) { return String(b.created_at).localeCompare(String(a.created_at)); });
+          var view = tasks.find(function (task) { return !taskIsTerminal(task); }) || tasks[0];
+          if (view && !deliveredTaskIds.has(view.task_id)) {
+            if (typeof view.query === "string" && view.query) addUserMessage(view.query);
+            var attachment = attachDurableTask(view);
+            scheduleTaskPoll(attachment);
+          } else sendBtn.disabled = false;
+        } catch (error) {
+          if (sid !== SESSION_ID || version !== historyRequest || error.status === 401 || window.DeepSearchAccess.sessionSignal?.aborted) return;
+          if (error.status === 404) { connection.hidden = true; sendBtn.disabled = false; return; }
+          sendBtn.disabled = true;
+          connection.textContent = "正在重新连接并检查任务状态…";
+          connection.hidden = false;
+          taskDiscoveryTimer = setTimeout(function () { discoverDurableTask(sid, version); }, taskPollMs);
+        }
+      }
+
+      async function submitDurableMessage() {
+        var query = inputEl.value.trim();
+        if (!query || sendBtn.disabled || taskAttachment) return;
+        var request = { session_id: SESSION_ID, client_request_id: generateId(), query: query, mode: "auto" };
+        addUserMessage(query);
+        inputEl.value = "";
+        inputEl.focus();
+        attachDurableTask({ execution_status: "submitting", session_id: SESSION_ID }, request);
+        chatEl.scrollTop = chatEl.scrollHeight;
+        await pollDurableTask();
+      }
+
       /* ---- Send handler ---- */
       async function sendMessage() {
+        if (DURABLE_TASKS) return submitDurableMessage();
         const query = inputEl.value.trim();
-        if (!query) return;
+        if (!query || sendBtn.disabled) return;
 
         addUserMessage(query);
         inputEl.value = "";
@@ -1604,6 +2136,8 @@
         answerLabel.className = "answer-label";
         answerLabel.textContent = "分析结果";
         answerSection.appendChild(answerLabel);
+        var executionPanel = executionSummary({}, true);
+        answerSection.appendChild(executionPanel);
         const answerDiv = document.createElement("div");
         answerDiv.className = "answer-text";
         answerDiv.textContent = "";
@@ -1620,14 +2154,26 @@
         var resultMetadata = {};
         var completed = false;
 
+        function refreshExecution(live) {
+          var next = executionSummary(resultMetadata, live !== false);
+          ["execution-plan", "execution-tools"].forEach(function (name) {
+            var previous = executionPanel.querySelector("." + name);
+            var replacement = next.querySelector("." + name);
+            if (previous && replacement) replacement.open = previous.open;
+          });
+          executionPanel.replaceWith(next);
+          executionPanel = next;
+        }
+
         try {
           const response = await fetch(API_BASE + "/chat/stream", {
             method: "POST",
+            signal: window.DeepSearchAccess.sessionSignal,
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ session_id: SESSION_ID, query: query, use_rag: USE_RAG, mode: "auto" }),
+            body: JSON.stringify({ session_id: SESSION_ID, query: query, mode: "auto" }),
           });
 
-          if (!response.ok) throw new Error("HTTP " + response.status);
+          if (!response.ok) throw await requestError(response);
 
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
@@ -1661,9 +2207,17 @@
                   answerLabel.textContent = "正在处理";
                 } else if (currentEvent === "validation" || currentEvent === "repair") {
                   answerLabel.textContent = currentEvent === "validation" ? "正在检查完成情况" : "正在补全缺项";
-                } else if (currentEvent === "routing") {
-                  resultMetadata.routing = payload;
+                } else if (currentEvent === "intent" || currentEvent === "routing") {
+                  resultMetadata[currentEvent] = payload;
                   answerLabel.textContent = responseLabel(resultMetadata);
+                  refreshExecution();
+                } else if (currentEvent === "execution") {
+                  resultMetadata.execution = payload;
+                  answerLabel.textContent = responseLabel(resultMetadata);
+                  refreshExecution();
+                } else if (currentEvent === "progress") {
+                  resultMetadata.progress = payload;
+                  refreshExecution();
                 } else if (currentEvent === "done") {
                   completed = true;
                   resultMetadata = payload;
@@ -1685,17 +2239,27 @@
           var followScroll = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 100;
           addAIMessage({ answer: visibleAnswer(rawText, true), debug_trace: debugTrace,
             evidence_used: evidenceUsed, citations: citations, routing: resultMetadata.routing,
+            ...(Object.prototype.hasOwnProperty.call(resultMetadata, "intent") ? { intent: resultMetadata.intent } : {}),
+            execution: resultMetadata.execution,
             workflow_status: resultMetadata.workflow_status, artifacts: resultMetadata.artifacts,
-            acceptance: resultMetadata.acceptance,
+            acceptance: resultMetadata.acceptance, collaboration: resultMetadata.collaboration,
             tool_calls: resultMetadata.tool_calls, parameters: resultMetadata.parameters,
             _elapsed: elapsedSec }, row);
           if (followScroll) chatEl.scrollTop = chatEl.scrollHeight;
           loadSessions({ skipHistory: true });
         } catch (err) {
           stopThinking(startTime);
+          if (window.DeepSearchAccess.sessionSignal?.aborted) return;
           console.error("stream request failed:", err);
-          bubble.innerHTML = "";
-          bubble.textContent = "Request failed: " + err.message;
+          resultMetadata.workflow_status = "failed";
+          refreshExecution(false);
+          answerLabel.textContent = "响应未完成";
+          var errorMessage = document.createElement("p");
+          errorMessage.className = "stream-error";
+          errorMessage.setAttribute("role", "alert");
+          errorMessage.textContent = err.status === 429 || err.status === 401 ? err.message : "Request failed: " + err.message;
+          answerSection.appendChild(errorMessage);
+          if ((err.status === 429 || err.status === 401) && !inputEl.value) inputEl.value = query;
         } finally {
           sendBtn.disabled = false;
         }
@@ -1706,6 +2270,21 @@
         if (e.key === "Enter") {
           sendMessage();
         }
+      });
+
+      window.addEventListener("deepsearch:access-ended", () => {
+        ++historyRequest;
+        detachDurableTask();
+        deliveredTaskIds.clear();
+        SESSION_ID = "";
+        inputEl.value = "";
+        chatEl.replaceChildren();
+        sessionListEl.replaceChildren();
+        selectedFiles = [];
+        fileInput.value = "";
+        fileListEl.replaceChildren();
+        uploadStatus.replaceChildren();
+        stopThinking(Date.now());
       });
 
       // ---- Init: load sessions on page load ----

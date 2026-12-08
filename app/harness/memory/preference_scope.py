@@ -48,6 +48,8 @@ def statement_scope(text: str) -> str | None:
 
 
 def scope_for_request(query: str, skill_id: str | None = None) -> str:
+    if skill_id == 'team':
+        return 'company_research'
     if skill_id in _FINANCIAL_SKILLS:
         return 'financial_analysis'
     if skill_id and ('company' in skill_id or 'filing' in skill_id):

@@ -3,17 +3,24 @@ uvicorn
 pydantic
 python-dotenv
 python-multipart
-openai
+# Typed transport-hook errors must propagate without SDK retry wrapping.
+openai>=3.45.0
+jsonschema>=4.18,<5
 sentence-transformers
 rank-bm25
 jieba
 numpy
 redis
+argon2-cffi>=25.1,<26
+Pillow>=10.1,<14
 reportlab
 # Persistent document and memory indexes
 faiss-cpu
 # Finance ingestion (Tier 1: SEC EDGAR + Alpha Vantage)
 edgartools
 httpx
+PyJWT[crypto]==2.15.1
 # Token accounting for Harness context compaction (conservative fallback if unavailable).
 tiktoken>=0.7,<1
+# Durable execution: tested with Temporal CLI 1.10.1 (local persistent dev server).
+temporalio==1.37.0

@@ -1,253 +1,145 @@
 # -*- coding: utf-8 -*-
-"""Unified LLM client abstraction.
-
-Supports multiple providers via OpenAI-compatible API format:
-  - openai:   OpenAI / Azure / any OpenAI-compatible endpoint
-  - deepseek: DeepSeek official API
-  - zhipu:    Zhipu GLM series
-  - local:    Deterministic fallback (no API call, for testing only)
-
-Provider and credentials are configured via .env / environment variables.
-"""
-
+"""Unified OpenAI-compatible model port; only explicit local mode is offline."""
 from __future__ import annotations
 
-import logging
-import json
-from typing import Any, Dict, Generator, List, Optional
-
-import httpx
+from typing import Any, Dict, Generator, List
 
 from app.config import settings
+from app.contracts import ModelProviderError
+from app.runtime.models.transport import CallControl, ModelTransport, call_control
+from app.runtime.models.structured import parse_structured, structured_request
 
-logger = logging.getLogger(__name__)
 
 class LLMClient:
-    """LLM client that dispatches to real API or local fallback."""
+    """Run-scoped model client with one bounded SDK retry policy."""
 
-    def __init__(self, *, config=settings) -> None:
+    def __init__(self, *, config=settings, reasoning_effort: str = '') -> None:
         self.config = config
         self.provider = config.llm_provider.lower().strip()
         self.model = config.llm_model_name
         self.temperature = config.llm_temperature
         self.max_tokens = config.llm_max_tokens
-        self._client = None
+        self.reasoning_effort = reasoning_effort
         self.last_usage: Dict[str, int] = {}
+        self.last_call: dict = {}
 
-        if self.provider != "local":
-            self._init_api_client()
-
-    def _init_api_client(self) -> None:
-        """Initialize OpenAI-compatible client."""
-        api_key = self.config.llm_api_key
-        if not api_key:
-            logger.warning(
-                "LLM_API_KEY not set for provider '%s', falling back to local.",
-                self.provider,
-            )
-            self.provider = "local"
-            return
-
-        base_url = self.config.llm_base_url or self.config.llm_provider_base_urls.get(self.provider)
-
+    def execute_controlled(self, method, arguments, *, deadline, cancelled, emit):
+        token = call_control.set(CallControl(deadline, cancelled, emit))
         try:
-            from openai import OpenAI
-            self._client = OpenAI(
-                api_key=api_key,
-                base_url=base_url,
-                timeout=httpx.Timeout(
-                    self.config.llm_request_timeout_seconds,
-                    connect=self.config.llm_connect_timeout_seconds,
-                ),
-                max_retries=self.config.llm_max_retries,
-            )
-            logger.info(
-                "LLM client initialized: provider=%s, model=%s",
-                self.provider, self.model,
-            )
+            return getattr(self, method)(**arguments)
+        finally:
+            call_control.reset(token)
+
+    def _reset(self):
+        self.last_usage = {}
+        self.last_call = {'attempts': 0, 'retries': 0}
+
+    def _transport(self, *, structured=False):
+        if not self.config.llm_api_key:
+            self.last_call['error_code'] = 'configuration'
+            raise ModelProviderError('configuration')
+        try:
+            import openai  # noqa: F401 — optional only for explicit local mode
         except ImportError:
-            logger.warning(
-                "openai package not installed. Install with: pip install openai. "
-                "Falling back to local."
-            )
-            self.provider = "local"
-        except Exception as e:
-            logger.warning("Failed to init LLM client: %s. Falling back to local.", e)
-            self.provider = "local"
+            self.last_call['error_code'] = 'configuration'
+            raise ModelProviderError('configuration') from None
+        return ModelTransport(self.config, structured=structured, statistics=self.last_call)
+
+    @staticmethod
+    def _choice(response):
+        choices = getattr(response, 'choices', None)
+        if not choices or getattr(choices[0], 'message', None) is None:
+            raise ModelProviderError('invalid_response')
+        return choices[0]
 
     def generate_with_context(self, *, system_prompt: str, user_message: str) -> str:
-        """Main generation method: system prompt + assembled user message.
-
-        If provider is not 'local' and API client is available, calls the real
-        LLM API. Otherwise falls back to deterministic local generation.
-        """
-        self.last_usage = {}
-        if self.provider != "local" and self._client is not None:
-            return self._api_generate(system_prompt, user_message)
-        return self._local_fallback(system_prompt, user_message)
-
-    def _api_generate(self, system_prompt: str, user_message: str) -> str:
-        """Call OpenAI-compatible chat completions API."""
-        try:
-            response = self._client.chat.completions.create(
+        self._reset()
+        if self.provider == 'local':
+            self.last_call['local'] = True
+            return self._local_fallback(system_prompt, user_message)
+        with self._transport() as transport:
+            response = transport.create(
                 model=self.model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_message},
-                ],
-                temperature=self.temperature,
-                max_tokens=self.max_tokens,
+                messages=[{'role': 'system', 'content': system_prompt},
+                          {'role': 'user', 'content': user_message}],
+                temperature=self.temperature, max_tokens=self.max_tokens,
             )
             self._record_usage(response)
-            content = response.choices[0].message.content or ""
-            logger.info(
-                "LLM API response: model=%s, tokens=%s, length=%d",
-                self.model,
-                getattr(response.usage, "total_tokens", "?"),
-                len(content),
-            )
-            return content
-        except Exception as e:
-            logger.error("LLM API call failed: %s. Falling back to local.", e)
-            return self._local_fallback(system_prompt, user_message)
+            return self._choice(response).message.content or ''
 
-    def generate_with_tools(
-        self,
-        *,
-        messages: List[Dict[str, Any]],
-        tools: List[Dict[str, Any]],
-        tool_choice: str = "auto",
-    ) -> Dict[str, Any]:
-        """Call OpenAI-compatible chat completions with function-calling tools.
-
-        Returns an assistant message dict ready to append to `messages`:
-            {
-              "role": "assistant",
-              "content": str | None,
-              "tool_calls": [{"id", "type", "function": {"name", "arguments"}}, ...] | None
-            }
-
-        Caller is responsible for:
-          1) Detecting `tool_calls` and dispatching them
-          2) Appending the assistant msg + each `{"role": "tool", ...}` response
-             back into messages, then calling this method again
-          3) Stopping when the assistant response has no `tool_calls`
-
-        Raises:
-            NotImplementedError: when provider is 'local' or has no live client
-                (function calling needs an OpenAI-compatible API).
-        """
-        self.last_usage = {}
-        if self.provider == "local" or self._client is None:
-            raise NotImplementedError(
-                "Tool calling requires an OpenAI-compatible provider with a "
-                "valid API key. Set LLM_PROVIDER=openai (or deepseek/zhipu) "
-                "and LLM_API_KEY in .env."
-            )
-
-        response = self._client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            tools=tools,
-            tool_choice=tool_choice,
-            temperature=self.temperature,
-            max_tokens=self.max_tokens,
-        )
-        self._record_usage(response)
-        msg = response.choices[0].message
-        tool_calls_out: Optional[List[Dict[str, Any]]] = None
-        if msg.tool_calls:
-            tool_calls_out = [
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {
-                        "name": tc.function.name,
-                        "arguments": tc.function.arguments,  # JSON string
-                    },
-                }
-                for tc in msg.tool_calls
-            ]
-
-        logger.info(
-            "LLM tool-call response: model=%s, tokens=%s, content_len=%d, tool_calls=%d",
-            self.model,
-            getattr(response.usage, "total_tokens", "?"),
-            len(msg.content or ""),
-            len(tool_calls_out or []),
-        )
-
-        return {
-            "role": "assistant",
-            "content": msg.content,
-            "tool_calls": tool_calls_out,
-        }
+    def generate_with_tools(self, *, messages: List[Dict[str, Any]],
+                            tools: List[Dict[str, Any]], tool_choice: str = 'auto') -> Dict[str, Any]:
+        self._reset()
+        if self.provider == 'local':
+            raise NotImplementedError('Tool calling requires a configured API provider')
+        with self._transport() as transport:
+            response = transport.create(model=self.model, messages=messages, tools=tools,
+                tool_choice=tool_choice, temperature=self.temperature, max_tokens=self.max_tokens)
+            self._record_usage(response)
+            msg = self._choice(response).message
+            calls = [{'id': tc.id, 'type': 'function',
+                      'function': {'name': tc.function.name, 'arguments': tc.function.arguments}}
+                     for tc in msg.tool_calls] if msg.tool_calls else None
+            return {'role': 'assistant', 'content': msg.content, 'tool_calls': calls}
 
     def generate_json(self, *, system_prompt: str, user_message: str, schema: dict) -> dict:
-        """One structured decision call; errors never turn into a fabricated answer.
-
-        Callers validate their domain schema. Transport retries are disabled so
-        uncertain routing cannot trigger repeated classifier attempts.
-        """
-        self.last_usage = {}
-        if self.provider == "local" or self._client is None:
-            raise RuntimeError("Structured model decisions require a configured LLM provider")
+        """One strict schema-constrained attempt; business validation stays with callers."""
+        self._reset()
+        if self.provider == 'local':
+            raise ModelProviderError('configuration')
         try:
-            response = self._client.with_options(
-                max_retries=0,
-                timeout=httpx.Timeout(self.config.structured_llm_timeout_seconds,
-                                      connect=self.config.llm_connect_timeout_seconds),
-            ).chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": system_prompt + "\n\nReturn JSON matching this schema:\n" + json.dumps(schema, ensure_ascii=False)},
-                    {"role": "user", "content": user_message},
-                ],
-                response_format={"type": "json_object"},
-                temperature=0,
-                max_tokens=self.config.structured_llm_max_tokens,
+            request = structured_request(system_prompt=system_prompt, user_message=user_message, schema=schema)
+        except ModelProviderError:
+            self.last_call['error_code'] = 'invalid_request'
+            raise
+        with self._transport(structured=True) as transport:
+            options = ({'reasoning_effort': self.reasoning_effort,
+                        'max_completion_tokens': self.config.structured_llm_max_tokens}
+                       if self.reasoning_effort else
+                       {'temperature': 0, 'max_tokens': self.config.structured_llm_max_tokens})
+            response = transport.create(
+                model=self.model, **request, **options,
             )
             self._record_usage(response)
-            choice = response.choices[0]
-            if choice.finish_reason != "stop":
-                raise ValueError("Incomplete structured response")
-            parsed = json.loads(choice.message.content or "")
-            if not isinstance(parsed, dict):
-                raise ValueError("Structured response must be an object")
-            return parsed
-        except Exception as exc:
-            # Upstream exception strings may contain request URLs or headers.
-            logger.warning("Structured LLM decision failed (%s)", type(exc).__name__)
-            raise RuntimeError("Structured LLM decision unavailable") from None
+            choice = self._choice(response)
+            if choice.finish_reason != 'stop' or getattr(choice.message, 'refusal', None):
+                raise ModelProviderError('invalid_response')
+            return parse_structured(choice.message.content, request['response_format']['json_schema']['schema'])
 
-    def stream_generate(
-        self, *, system_prompt: str, user_message: str
-    ) -> Generator[str, None, None]:
-        """Streaming generation — yields token strings as they arrive."""
-        self.last_usage = {}
-        if self.provider != "local" or self._client is None:
-            if self._client is not None:
-                try:
-                    stream = self._client.chat.completions.create(
-                        model=self.model,
-                        messages=[
-                            {"role": "system", "content": system_prompt},
-                            {"role": "user", "content": user_message},
-                        ],
-                        temperature=self.temperature,
-                        max_tokens=self.max_tokens,
-                        stream=True,
-                    )
-                    for chunk in stream:
-                        delta = chunk.choices[0].delta
-                        if delta.content:
-                            yield delta.content
-                    return
-                except Exception as e:
-                    logger.error("LLM streaming failed: %s. Falling back.", e)
-        # Fallback: yield the whole response at once
-        full = self._local_fallback(system_prompt, user_message)
-        yield full
+    def stream_generate(self, *, system_prompt: str, user_message: str) -> Generator[str, None, None]:
+        """Stream without replaying or appending a fallback after partial output."""
+        self._reset()
+        if self.provider == 'local':
+            self.last_call['local'] = True
+            yield self._local_fallback(system_prompt, user_message)
+            return
+        with self._transport() as transport:
+            stream = transport.create(
+                model=self.model,
+                messages=[{'role': 'system', 'content': system_prompt},
+                          {'role': 'user', 'content': user_message}],
+                temperature=self.temperature, max_tokens=self.max_tokens, stream=True,
+            )
+            finished = False
+            try:
+                while True:
+                    try:
+                        chunk = transport.next_chunk(stream)
+                    except StopAsyncIteration:
+                        if not finished:
+                            raise ModelProviderError('invalid_response')
+                        break
+                    if getattr(chunk, 'usage', None):
+                        self._record_usage(chunk)
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    if choice.finish_reason is not None:
+                        finished = True
+                    if choice.delta.content:
+                        yield choice.delta.content
+            finally:
+                transport.close_stream(stream)
 
     def _record_usage(self, response: Any) -> None:
         """Keep numeric billing counters only for the current provider call."""

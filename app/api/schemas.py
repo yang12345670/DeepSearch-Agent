@@ -7,11 +7,16 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from app.contracts.collaboration import CollaborationMetadata
+from app.contracts.execution import ExecutionPlan
+
 
 class ChatRequest(BaseModel):
     """POST /chat request body."""
 
     query: str = Field(..., description="User query text.")
+    client_request_id: Optional[str] = Field(default=None, min_length=1, max_length=128,
+        pattern=r'^[A-Za-z0-9_-]+$', description="Reuse this ID when retrying durable task admission.")
     session_id: Optional[str] = Field(
         default=None,
         description="Session id for short-term memory isolation.",
@@ -22,13 +27,14 @@ class ChatRequest(BaseModel):
     )
     use_rag: bool = Field(
         default=True,
-        description="Enable knowledge-base retrieval. Does not disable financial data tools.",
+        description="Allow knowledge-base retrieval; auto mode decides when to use it. False denies retrieval, not financial data tools.",
     )
     mode: Literal["auto", "orchestrator", "react"] = Field(
         default="auto",
         description=(
-            "Dispatch mode: 'auto' routes intent to a fixed skill workflow or general chat; "
-            "'orchestrator' and 'react' explicitly select legacy execution."
+            "'auto' classifies intent, then plans single-skill, team, document QA or chat execution. "
+            "'orchestrator' is the explicit document-QA compatibility mode (chat if RAG is off); "
+            "'react' explicitly selects the dynamic tool loop. Explicit modes bypass intent/team planning."
         ),
     )
 
@@ -59,17 +65,30 @@ class CitationItem(BaseModel):
 
 
 class RoutingMetadata(BaseModel):
+    """Current single-choice routing metadata."""
+
+    route: str = Field(min_length=1, max_length=100)
+    source: Literal['jev', 'disabled'] = 'jev'
+    probabilities: dict[str, float] = Field(default_factory=dict)
+    top_probability: Optional[float] = None
+    reason_code: str = ''
+
+
+class LegacyRoutingMetadata(BaseModel):
     """Public routing result, without classifier prompts or provider credentials."""
 
     status: Literal["skill", "general", "clarify"]
     skill_id: Optional[str] = None
-    source: Literal["jev", "llm_fallback", "disabled"]
+    source: Literal["jev", "llm_fallback", "disabled", "memory"]
     probabilities: dict[str, float] = Field(default_factory=dict)
     top_probability: Optional[float] = None
     applicability: Optional[float] = None
     reason_code: str = ""
     question: str = ""
     fallback_used: bool = False
+    execution_mode: Optional[Literal['single', 'team']] = None
+    execution_probabilities: dict[str, float] = Field(default_factory=dict)
+    execution_top_probability: Optional[float] = None
 
 
 class AcceptanceCheck(BaseModel):
@@ -111,7 +130,7 @@ class ChatResponse(BaseModel):
     )
     debug_trace: Optional[str] = Field(
         default=None,
-        description="Internal reasoning trace for debugging UI (collapsible).",
+        description="Deprecated compatibility field; public responses always return null. Use execution and tool_calls.",
     )
     evidence_used: List[str] = Field(
         default_factory=list,
@@ -122,9 +141,12 @@ class ChatResponse(BaseModel):
         description="Source-linked citations for [n] references in the answer.",
     )
     mode: Literal["auto", "orchestrator", "react"] = Field(default="auto", description="Requested dispatch mode.")
-    routing: Optional[RoutingMetadata] = None
+    intent: Optional[RoutingMetadata | LegacyRoutingMetadata] = Field(default=None, description="Selected route and scores; null for explicit modes. Historical classifications remain readable.")
+    execution: Optional[ExecutionPlan] = Field(default=None, description="Chosen execution plan, independent of intent and completion status.")
+    routing: Optional[RoutingMetadata | LegacyRoutingMetadata] = Field(default=None, description="Compatibility alias of intent; never rewritten by team execution.")
     workflow_status: Optional[Literal["complete", "partial", "blocked", "clarify"]] = None
     acceptance: Optional[AcceptanceReport] = None
+    collaboration: Optional[CollaborationMetadata] = None
     parameters: Optional[dict] = None
     artifacts: List[ArtifactItem] = Field(
         default_factory=list,

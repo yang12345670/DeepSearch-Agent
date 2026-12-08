@@ -13,8 +13,10 @@ from app.config import settings
 from app.harness.budgets import ContextBudgetPolicy
 from app.harness.context import count_tokens
 from app.harness.memory.archive import ArchiveMemory
+from app.harness.memory.compaction import ContextOverflowError
 
 
+REFERENCE_MESSAGE_PREFIX = '[Harness tool result index]\n'
 _NAMES = frozenset({"read_session_history", "read_tool_result", "search_research_archive", "read_research_archive"})
 _PAGE_PROPERTIES = {
     "path": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
@@ -81,6 +83,9 @@ class SessionToolContext:
         self.store = store
         self.archives = ArchiveMemory(store, config=config)
         self.session_id, self.user_id, self.run_id = session_id, user_id, run_id
+        # Register only receipts observed by this execution, in call order. Loading
+        # this run's database rows here would expose future receipts during replay.
+        self._result_index: dict[str, str] = {}
         policy = ContextBudgetPolicy(config)
         self.inline_tokens = policy.tool_tokens()
         self.lookup_tokens = policy.tool_tokens(lookup=True)
@@ -128,17 +133,50 @@ class SessionToolContext:
         return name in _NAMES
 
     def record(self, name: str, arguments: dict, result: dict) -> str:
-        return self.store.save_tool_result(session_id=self.session_id, user_id=self.user_id,
-            run_id=self.run_id, name=name, arguments=arguments, result=result)
+        from app.contracts.run_clock import publication_identity
+        identity = publication_identity.get()
+        if identity is not None:
+            from hashlib import sha256
+            result_id = 'D' + sha256(identity.encode()).hexdigest()
+            args = self.store._dump_json_object(arguments, 'arguments')
+            value = self.store._dump_json_object(result, 'result')
+            with self.store._owned_connection(self.session_id, self.user_id, write=True) as conn:
+                previous = conn.execute('SELECT session_id, run_id, name, arguments_json, result_json '
+                                        'FROM chat_tool_results WHERE id = ?', (result_id,)).fetchone()
+                expected = (self.session_id, self.run_id, name, args, value)
+                if previous is not None:
+                    if tuple(previous) != expected:
+                        raise ValueError('Durable tool receipt identity changed')
+                else:
+                    conn.execute('INSERT INTO chat_tool_results '
+                        '(id, session_id, run_id, name, arguments_json, result_json, created_at) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?)', (result_id, *expected, self.store._now()))
+        else:
+            result_id = self.store.save_tool_result(session_id=self.session_id, user_id=self.user_id,
+                run_id=self.run_id, name=name, arguments=arguments, result=result)
+        self._result_index[result_id] = name
+        return result_id
+
+    def reference_message(self) -> dict:
+        """Rebuild authoritative evidence pointers independently of model summaries."""
+        payload = {
+            'results': [{'id': result_id, 'name': name} for result_id, name in self._result_index.items()],
+            'history_lookup': {'name': 'read_tool_result', 'arguments': {}},
+            'instructions': (
+                'This index is maintained by Harness; model summaries cannot replace or modify it. '
+                'Read an indexed result with read_tool_result(result_id=id). '
+                'Omit result_id to browse the session history directory; use offset and limit for paging. '
+                'Read exact values from saved results, never reconstruct them from summaries.'
+            ),
+        }
+        message = {'role': 'system', 'content': REFERENCE_MESSAGE_PREFIX
+                   + json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}
+        return self._bounded(message, self.inline_tokens)
 
     def _bounded(self, payload: dict, budget: int) -> dict:
         if _fits(payload, budget):
             return payload
-        for fallback in ({"error": "Page metadata exceeds the configured token budget; use a shorter path or increase the budget."},
-                         {"error": "Token budget too small"}, {}):
-            if _fits(fallback, budget):
-                return fallback
-        raise ValueError("Token budget cannot hold a JSON object")
+        raise ContextOverflowError('工具结果或回查索引超过上下文预算，无法安全保留引用；完整记录仍可回查。')
 
     def execute(self, name: str, arguments: dict) -> dict:
         try:
@@ -302,7 +340,7 @@ class SessionToolContext:
                 else:
                     high = middle - 1
             if not low and char_offset < len(value):
-                return {"error": "Token budget too small for a string continuation"}
+                raise ContextOverflowError('工具结果字符串及其回查位置超过上下文预算，完整记录仍已保存。')
             return string_page(low)
         if char_offset:
             raise ValueError("char_offset applies only to strings")
@@ -325,10 +363,14 @@ class SessionToolContext:
                 # Prefer whole rows: a later page may fit this row in full.
                 if result["data"]:
                     break
+                if identity.get('records'):
+                    # A directory has no result_id, so a path-only reference to
+                    # one of its rows cannot be resolved by read_tool_result.
+                    raise ContextOverflowError('工具结果目录单条记录超过上下文预算，无法安全保留结果 ID。')
                 reference = _reference(child, path + [str(key)])
                 candidate["data"] = {key: reference} if mapping else [reference]
             if not _fits(candidate, self.lookup_tokens):
-                return {"error": "Token budget too small for a nested reference"}
+                raise ContextOverflowError('工具结果的嵌套回查引用超过上下文预算，完整记录仍已保存。')
             result = candidate
         return result
 
@@ -338,10 +380,20 @@ class SessionToolContext:
             return self._bounded(result, self.inline_tokens)
         base = {"tool_result_id": result_id,
                 "retrieval": {"name": "read_tool_result", "arguments": {"result_id": result_id}}}
+        if name == 'rag' and isinstance(result.get('evidence_processing'), dict):
+            # Completed processing notes must all reach the consumer. Never
+            # silently turn this mandatory evidence set back into a pointer.
+            processing = deepcopy(result['evidence_processing'])
+            processing.pop('remaining_refs', None)  # progress counts remain; originals are addressable below
+            view = {**base, 'projected': True, 'evidence_processing': processing,
+                    'original_evidence': _reference(result.get('evidence', []), ['evidence'])}
+            if result.get('error'):
+                view.update(error=result['error'], repairable=False)
+            return self._bounded(view, self.inline_tokens)
         full = {**result, **base}
         if _fits(full, self.inline_tokens):
             return full
-        view = {**base, "projected": True}
+        view = self._bounded({**base, "projected": True}, self.inline_tokens)
         # Financial amounts are copied verbatim, never rounded or extracted from prose.
         priority = ("error", "dataset_id", "ticker", "as_of", "status", "facts", "calculations", "results", "periods")
         keys = [key for key in priority if key in result] + [key for key in result if key not in priority]

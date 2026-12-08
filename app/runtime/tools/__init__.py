@@ -28,8 +28,11 @@ Tool functions should:
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, List, Optional
+
+from app.config import settings
+from app.contracts import RunControlError
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +52,8 @@ class Tool:
                 # Coerce non-dict returns so LLM always gets structured response
                 result = {"result": result}
             return result
+        except RunControlError:
+            raise
         except TypeError as e:
             # Most commonly: bad arguments from LLM (missing/extra keys)
             logger.warning("Tool %s argument error: %s (kwargs=%s)", self.name, e, kwargs)
@@ -107,13 +112,44 @@ def get_openai_tools_schema() -> List[Dict[str, Any]]:
 class RegistryToolExecutor:
     """Expose registered tools through the neutral ToolExecutor interface."""
 
-    def __init__(self) -> None:
+    def __init__(self, config=settings) -> None:
+        from app.runtime.retrieval.service import get_retrieval_service
+        from app.runtime.sandbox.tools import SandboxedTools
+
         load_builtin_tools()
+
+        # Bind the workspace in ordinary closures so tool arguments cannot
+        # replace it and worker threads use the same paths as the caller.
+        def search(query):
+            return get_retrieval_service(config=config).search(query)
+
+        sandbox = SandboxedTools(config)
+        self._sandbox = sandbox
+        self._overrides = {
+            "rag": replace(TOOLS_REGISTRY["rag"], func=search),
+            **{name: replace(TOOLS_REGISTRY[name], func=getattr(sandbox, name))
+               for name in ('get_financials', 'calculate_metrics', 'analyze_financials', 'generate_pdf')},
+        }
+
+    def execute_controlled(self, name: str, arguments: dict, *, check) -> dict:
+        from app.runtime.sandbox.runner import execution_check
+        token = execution_check.set(check)
+        try:
+            return self.execute(name, arguments)
+        finally:
+            execution_check.reset(token)
+
+    def restore_receipt(self, name, arguments, result):
+        """Rebuild run-local authority only from a Harness-validated receipt."""
+        if name in {'get_financials', 'analyze_financials'} and isinstance(result, dict) and not result.get('error'):
+            dataset_id = result.get('dataset_id')
+            if isinstance(dataset_id, str):
+                self._sandbox._datasets.add(dataset_id)
 
     def execute(self, name: str, arguments: dict) -> dict:
         if not isinstance(name, str):
             return {"error": "Tool name must be a string"}
-        tool = get_tool(name)
+        tool = self._overrides.get(name) or get_tool(name)
         if tool is None:
             return {"error": f"Unknown tool: {name}"}
         if not isinstance(arguments, dict):
@@ -131,7 +167,7 @@ def load_builtin_tools() -> None:
     """
     # Lazy imports to avoid circular dependencies
     from app.runtime.tools import pdf_export  # noqa: F401
-    from app.runtime.tools import search_kb  # noqa: F401
+    from app.runtime.tools import rag  # noqa: F401
     from app.runtime.tools import financials  # noqa: F401
     from app.runtime.tools import financial_metrics  # noqa: F401
     from app.runtime.tools import financial_analysis  # noqa: F401

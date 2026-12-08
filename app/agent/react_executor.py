@@ -2,7 +2,7 @@
 
 Flow:
     user query
-      └► LLM (with tools=[search_knowledge_base, generate_pdf, ...])
+      └► LLM (with tools=[rag, generate_pdf, ...])
            ├─► tool_calls ─► dispatch ─► tool_response ─► back to LLM
            └─► final content ─► return
 
@@ -23,9 +23,10 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from app.contracts import ModelClient, ToolExecutor, RunControlError
+from app.contracts import ModelClient, ModelProviderError, ToolExecutor, RunControlError
 from app.agent.financial_response import compose_financial_answer, financial_pdf_sections
 from app.agent.skills import load_skill_instructions
+from app.harness.memory.compaction import ContextOverflowError
 
 from app.config import settings
 
@@ -87,18 +88,16 @@ class ReActResult:
                                 "text": json.dumps(grounded, ensure_ascii=False)}
                         if item not in evidence:
                             evidence.append(item)
-            if call.name == "search_knowledge_base" and not call.error:
+            if call.name == "rag" and not call.error:
                 payload = call.response
-                for key in ("results", "sources", "evidence", "documents", "chunks", "citations"):
-                    for item in payload.get(key, []) if isinstance(payload.get(key), list) else []:
-                        if not isinstance(item, dict):
-                            continue
-                        source = item.get("source") or item.get("source_url")
-                        text = item.get("text") or item.get("snippet") or item.get("content")
-                        if isinstance(source, str) and source.strip() and isinstance(text, str) and text.strip():
-                            normalized = {**item, "source": source, "text": text}
-                            if normalized not in evidence:
-                                evidence.append(normalized)
+                processing = payload.get('evidence_processing') or {}
+                checks.append(dict(id=f'evidence-processing:{processing.get("result_id", i)}',
+                                   label='证据分批处理', status='passed' if processing.get('status') == 'complete' else 'failed',
+                                   reason=processing.get('message') or '未提供完整证据处理记录。', repairable=False))
+                for note in processing.get('notes', []):
+                    if isinstance(note, dict) and note.get('source') and note.get('quote'):
+                        evidence.append({**note, 'text': note['quote'],
+                                         'result_id': processing.get('result_id')})
         self.validation = {"kind": "react", "checks": checks, "evidence": evidence}
 
 
@@ -153,7 +152,7 @@ class ReActExecutor:
         for round_idx in range(self.max_rounds):
             tools_schema = deepcopy(self._tools_schema)
             if not use_rag:
-                tools_schema = [tool for tool in tools_schema if tool["function"]["name"] != "search_knowledge_base"]
+                tools_schema = [tool for tool in tools_schema if tool["function"]["name"] != "rag"]
             if not pdf_requested:
                 tools_schema = [tool for tool in tools_schema if tool["function"]["name"] != "generate_pdf"]
             elif any(trace.name == "analyze_financials" and not trace.error for trace in tool_traces):
@@ -182,7 +181,11 @@ class ReActExecutor:
                     tool_calls=tool_traces, artifacts=artifacts,
                     debug_trace="\n".join(debug_lines + ["provider does not support tool calling"]),
                 )
-            except RunControlError:
+            except ContextOverflowError:
+                message = '全部已处理证据与本轮工具上下文超过模型预算，未删减证据后继续生成完整结论。'
+                return ReActResult(answer='\n\n'.join(filter(None, (compose_financial_answer(tool_traces), message))),
+                                   rounds=round_idx, tool_calls=tool_traces, artifacts=[], error=message)
+            except (RunControlError, ModelProviderError):
                 raise
             except Exception as e:  # noqa: BLE001
                 logger.exception("ReAct: LLM call failed")
@@ -239,7 +242,7 @@ class ReActExecutor:
                 # Dispatch
                 if fn_name == "generate_pdf" and not pdf_requested:
                     response = {"error": "用户未要求 PDF 或报告导出，请直接回答问题"}
-                elif fn_name == "search_knowledge_base" and not use_rag:
+                elif fn_name == "rag" and not use_rag:
                     response = {"error": "本次请求关闭了知识库检索"}
                 elif parse_error:
                     response = {"error": parse_error}
@@ -268,6 +271,12 @@ class ReActExecutor:
                             name=step["name"], arguments=step["arguments"],
                             response=step["response"], error=step.get("error"),
                         ))
+                if fn_name == 'rag' and (response.get('evidence_processing') or {}).get('status') == 'partial':
+                    message = response.get('error') or response['evidence_processing'].get('message') or '证据未完成处理。'
+                    return ReActResult(
+                        answer='\n\n'.join(filter(None, (compose_financial_answer(tool_traces), message))),
+                        rounds=round_idx + 1, tool_calls=tool_traces, artifacts=[],
+                        error=message)
 
                 # Side effect: collect artifacts for the API layer
                 if fn_name == "generate_pdf" and "file_path" in response:

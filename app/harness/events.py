@@ -24,5 +24,8 @@ class EventSink(Protocol):
 
 class LoggingEventSink:
     def emit(self, event: RunEvent) -> None:
-        # Attributes contain identifiers/counts/timing, never prompts, keys or tool bodies.
-        logger.info("harness_event %s", asdict(event))
+        value = asdict(event)
+        # Model-written explanations can quote user content. Keep them out of
+        # unconditional logs without mutating the event used by other sinks.
+        value['attributes'].pop('decision_summary', None)
+        logger.info("harness_event %s", value)

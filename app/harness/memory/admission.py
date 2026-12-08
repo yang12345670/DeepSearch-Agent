@@ -167,7 +167,7 @@ class Admission:
             fields = ('conditions', 'action', 'result', 'limitations')
             if not all(isinstance(meta.get(name), str) and meta[name].strip() for name in fields):
                 return deny('Experience needs conditions, action, result and limitations')
-            outcomes = {independent_task(s) for s in resolved if s.get('verified') is True and (s.get('task_acceptance') == 'complete' or (s['kind'] == 'tool' and 'task_acceptance' not in s)) and s.get('support') is not False and s['kind'] in ('tool', 'archive')}
+            outcomes = {independent_task(s) for s in resolved if s.get('verified') is True and (s.get('task_acceptance') == 'complete' or (s['kind'] == 'tool' and s.get('task_acceptance') is None)) and s.get('support') is not False and s['kind'] in ('tool', 'archive')}
             outcomes.discard(None)
             negatives = any(s.get('support') is False or (s['kind'] == 'user' and re.search(r'不对|错误|失败|无效|\b(?:wrong|incorrect|failed|did not work|does not work|didn.t work)\b', s['quote'], re.I)) for s in resolved)
             if negatives:

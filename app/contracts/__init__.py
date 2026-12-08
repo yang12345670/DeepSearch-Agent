@@ -31,6 +31,13 @@ class AgentResult:
     # Internal evidence/checks never cross the public response schema.
     validation: dict = field(default_factory=dict)
     acceptance: dict | None = None
+    collaboration: dict | None = None
+    # Classification is immutable; execution describes the independently chosen plan.
+    intent: dict | None = None
+    execution: dict | None = None
+    # Internal continuation/archive scope from an actually executed workflow.
+    # Never expose it as classification or accept it from browser metadata.
+    task_scope: dict | None = None
 
 @dataclass
 class RunContext:
@@ -59,5 +66,32 @@ class ClassifierClient(Protocol):
 
 class RunControlError(RuntimeError):
     """A caller cancellation or run budget/deadline must not become a fallback answer."""
+
+
+class ModelProviderError(RuntimeError):
+    """Safe provider failure; never carries provider bodies, keys or request URLs."""
+
+    _MESSAGES = {
+        'configuration': '模型服务配置不可用，请联系管理员检查配置。',
+        'authentication': '模型服务认证失败，请联系管理员检查 API 密钥或权限。',
+        'quota': '模型服务 API 额度或余额不足，请联系管理员充值 API 余额或检查计费额度后重试。',
+        'rate_limit': '模型服务请求过于频繁，请稍后重试。',
+        'timeout': '模型服务响应超时，请稍后重试。',
+        'connection': '暂时无法连接模型服务，请稍后重试。',
+        'unavailable': '模型服务暂时不可用，请稍后重试。',
+        'invalid_request': '模型服务无法处理本次请求，请联系管理员检查模型配置。',
+        'invalid_response': '模型服务返回的内容不完整或格式无效，请重试。',
+        'provider_error': '模型服务调用失败，请稍后重试。',
+    }
+
+    def __init__(self, code: str, *, retryable: bool = False, status_code: int | None = None):
+        self.code = code if code in self._MESSAGES else 'provider_error'
+        self.retryable = bool(retryable)
+        self.status_code = status_code if type(status_code) is int and 100 <= status_code <= 599 else None
+        super().__init__(self._MESSAGES[self.code])
+
+    @property
+    def http_status(self) -> int:
+        return 504 if self.code == 'timeout' else (503 if self.retryable else 502)
 
 HistoryBuilder = Callable[..., list[dict]]

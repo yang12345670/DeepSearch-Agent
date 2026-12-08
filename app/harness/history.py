@@ -8,6 +8,7 @@ import re
 import time
 
 from app.config import settings
+from app.contracts.collaboration import CollaborationMetadata, strip_collaboration_metadata as strip_collaboration_metadata
 
 _STORED_METADATA = re.compile(r"\n?<!--(?:CITATIONS|CHAT_METADATA):[\s\S]*?-->")
 _CHAT_METADATA = re.compile(r"<!--CHAT_METADATA:([\s\S]*?)-->")
@@ -84,10 +85,26 @@ def result_scope(result) -> dict | None:
     value = plain_value(result)
     if not isinstance(value, dict) or value.get("workflow_status") not in {"complete", "partial"}:
         return None
+    if value.get('task_scope') is not None:
+        return _valid_scope(value['task_scope'])
+    if value.get('execution') is not None:
+        # A new execution must provide trusted workflow scope. Its Jev label is
+        # never evidence that this particular workflow actually ran.
+        return _valid_scope(value.get('task_scope'))
     routing = value.get("routing")
     if not isinstance(routing, dict) or routing.get("status") != "skill":
         return None
     return _valid_scope({"skill_id": routing.get("skill_id"), "parameters": value.get("parameters")})
+
+
+def executed_skill(result) -> str | None:
+    """Choose archive identity from execution, with legacy-only routing support."""
+    value = plain_value(result)
+    if value.get('execution') is not None or value.get('task_scope') is not None:
+        scope = result_scope(value)
+        return scope['skill_id'] if scope else None
+    routing = value.get('routing') or {}
+    return routing.get('skill_id') if routing.get('status') == 'skill' else None
 
 
 def metadata_tag(name: str, value: object) -> str:
@@ -96,18 +113,29 @@ def metadata_tag(name: str, value: object) -> str:
 
 
 def stored_answer(result) -> str:
-    """Preserve browser citations/artifacts while keeping routing state separate."""
+    """Store citations and public browser metadata alongside the answer."""
     value = plain_value(result)
     content = str(value.get("answer", ""))
     if value.get("citations"):
         content += metadata_tag("CITATIONS", value["citations"])
     metadata = {}
-    for key in ("artifacts", "workflow_status", "acceptance"):
+    for key in ("artifacts", "workflow_status", "acceptance", "run_id"):
         if value.get(key):
             metadata[key] = value[key]
+    if value.get("collaboration") is not None:
+        metadata["collaboration"] = CollaborationMetadata.model_validate(value["collaboration"]).model_dump()
+    if value.get('execution') is not None:
+        from app.contracts.execution import ExecutionPlan
+        metadata['execution'] = ExecutionPlan.model_validate(value['execution']).model_dump()
+        # Keep the original classifier probabilities and provenance on reload.
+        metadata['intent'] = value.get('intent')
+        metadata['tool_calls'] = [{
+            'name': call['name'], 'arguments': call.get('arguments', {}), 'error': call.get('error'),
+        } for call in value.get('tool_calls', []) if isinstance(call, dict) and isinstance(call.get('name'), str)]
     routing = value.get("routing")
     if isinstance(routing, dict):
-        metadata["routing"] = {"status": routing.get("status"), "skill_id": routing.get("skill_id")}
+        metadata["routing"] = (value.get('intent') if value.get('execution') is not None
+                               else {"status": routing.get("status"), "skill_id": routing.get("skill_id")})
     scope = result_scope(value)
     if scope:
         metadata["parameters"] = scope["parameters"]

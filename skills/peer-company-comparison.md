@@ -1,6 +1,6 @@
 ---
 name: peer-company-comparison
-description: Use for explicit comparisons of two or more companies on historical financial data, including revenue, earnings, growth, cash flow or margins. This multi-company intent takes precedence over single-company cash-flow or annual queries. 适用于多公司财务对比，即使公司跨行业也先按比较意图路由，执行时保留可比性限制、不做优劣排名；单公司跨年查询交给对应单公司流程。
+description: 比较两家及以上公司的历史财务表现，包括收入、利润、增长、现金流或利润率。
 ---
 
 # 同业公司比较
@@ -34,7 +34,7 @@ description: Use for explicit comparisons of two or more companies on historical
 ## 实际可调用的工具
 
 - `analyze_financials(ticker, years, fact_metrics, metrics, as_of?)`：每家公司独立调用一次。
-- `search_knowledge_base(query)`：仅用于已入库的业务模式、收入结构或差异解释；没有实时网络搜索能力。
+- `rag(query)`：仅用于已入库的业务模式、收入结构或差异解释；没有实时网络搜索能力。
 - `generate_pdf`：仅用户明确要求导出时使用，成功取数后只传标题和可选文件名。
 
 可用原始字段：`revenue`、`net_income`、`assets`、`equity`、`cash`、`operating_cash_flow`。
@@ -66,7 +66,7 @@ description: Use for explicit comparisons of two or more companies on historical
 | 有匹配的业务资料 | 独立的资料分析及引用，不声称经过财务计算器校验 |
 | 缺少估值或季度数据 | 明确该项尚不支持，保留能够完成的年度部分 |
 
-显式 ReAct 的最终回答组合器保留财务工具原文和检索回答，外层模型另写的综合表或排序不会自动保留。
+显式 ReAct 的最终回答组合器保留财务工具原文和证据整理结果，外层模型另写的综合表或排序不会自动保留。
 因此不能把“已调用两家公司”宣传成“已生成统一对比分析”；统一期间对齐、统计和排名需要新增代码支持。
 不人工计算均值、分位数、CAGR、利润率差值或估值倍数；不把缺失/不可计算当作零。
 不同显示单位不能直接比较表内数字，必须结合指标名中的 USD、万美元或亿美元。

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>登录 · yang agent</title>
+    <link rel="stylesheet" href="/assets/login.css" />
+    <script src="/assets/login.js" defer></script>
+  </head>
+  <body>
+    <main class="login-card">
+      <p class="brand">yang agent</p>
+      <h1>登录</h1>
+      <form id="loginForm" method="post" action="/auth/login">
+        <label for="username">用户名</label>
+        <input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+        <label for="password">密码</label>
+        <input id="password" type="password" autocomplete="current-password" required />
+        <label for="captchaCode">图片验证码</label>
+        <div class="captcha-preview">
+          <img id="captchaImage" alt="图片验证码" hidden />
+          <p id="captchaStatus" role="status"></p>
+        </div>
+        <div class="captcha-controls">
+          <input id="captchaCode" type="text" autocomplete="off" autocapitalize="characters"
+            spellcheck="false" aria-describedby="captchaHelp" required disabled />
+          <button id="captchaRefresh" type="button" disabled>换一张</button>
+        </div>
+        <p id="captchaHelp" class="captcha-help">不区分大小写</p>
+        <button type="submit" disabled>登录</button>
+        <p id="loginError" class="error" role="alert" hidden></p>
+        <noscript>请启用 JavaScript 后登录。</noscript>
+      </form>
+    </main>
+  </body>
+</html>

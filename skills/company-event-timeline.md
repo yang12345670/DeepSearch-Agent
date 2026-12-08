@@ -1,6 +1,6 @@
 ---
 name: company-event-timeline
-description: Use when a user asks to organize company news, announcements, corporate actions or events chronologically over a date window, including today or recent events. 适用于公司新闻整理与事件时间线；即使用户要求实时、全球完整覆盖或附带股价影响，主要新闻时间线意图仍属此类，执行时说明不支持的范围。
+description: 按时间整理公司的新闻、公告和重大事件。
 ---
 
 # 公司重大事件时间线
@@ -21,7 +21,7 @@ description: Use when a user asks to organize company news, announcements, corpo
 
 当前状态：**limited**，仅整理知识库已有证据；实时或完整事件清单为 **requires_tooling**。
 
-调用 `search_knowledge_base(query)`，使用返回的 `answer`、引用 `source` 和 `snippet`。
+调用 `rag(query)`，确认 Harness 已完成全部返回文本的分批处理，再依据 `evidence_processing.notes` 的 `source`、`quote` 与原文范围核验事件。公司、日期和来源仍需筛查；模型摘要不是原始证据。
 当前检索没有强制日期过滤、公司过滤或全量分页；自然语言写明日期不等于执行了数据库过滤。
 项目的离线金融采集脚本不是 Agent 可调用工具，不能声称已通过本 skill 刷新新闻。
 不调用不存在的新闻 API、网页浏览、事件数据库或监控调度器。

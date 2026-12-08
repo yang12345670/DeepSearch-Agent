@@ -1,8 +1,7 @@
-"""Conservative checks for citation snippets returned by the existing KB tool.
+"""Scope-check original retrieval text before admitting source-linked notes.
 
-Search queries are not database filters. Only returned source labels and snippets
-are inspected here; the tool's generated answer is deliberately never evidence.
-Matching is a relevance check, not verification of a filing's authenticity.
+Search queries are not database filters. Model summaries never establish company,
+period or provenance. Matching remains relevance screening, not authentication.
 """
 
 from __future__ import annotations
@@ -119,31 +118,40 @@ def select_citations(response: dict, *, company: dict, periods: list[str],
                      as_of: str | None, date_start: str | None = None,
                      date_end: str | None = None, identity: str | None = None,
                      form: str | None = None) -> tuple[list[dict], int]:
-    """Return candidate snippets that pass explicit scope checks, plus rejects.
+    """Return processed notes whose originals pass scope checks, plus rejects.
 
-    Returned records retain the exact snippet and source. Callers must label
-    these as excerpts, never as audited facts or automatically complete coverage.
+    Keep the complete processed source segment for reasoning and verification;
+    the short quote is only an anchor, never a replacement for its context.
+    Summaries cannot supply the source, company or disclosure date.
     """
     accepted, rejected, seen = [], 0, set()
-    citations = response.get("citations")
-    if not isinstance(citations, list):
+    originals = response.get("evidence")
+    processing = response.get("evidence_processing")
+    if not isinstance(originals, list):
         return [], 0
+    if (not isinstance(processing, dict) or processing.get("status") != "complete"
+            or not isinstance(processing.get("notes"), list)):
+        return [], len(originals)
+    scoped, original_keys = {}, set()
     cutoff = date.fromisoformat(as_of) if as_of else None
     start = date.fromisoformat(date_start) if date_start else None
     end = date.fromisoformat(date_end) if date_end else None
-    for item in citations[:40]:
+    for index, item in enumerate(originals):
         if not isinstance(item, dict):
             rejected += 1
             continue
-        source, snippet = item.get("source"), item.get("snippet", item.get("text"))
+        source, snippet = item.get("source"), item.get("text")
         if not isinstance(source, str) or not source.strip() or not isinstance(snippet, str) or not snippet.strip():
             rejected += 1
             continue
         if source.strip().casefold() in {"unknown", "none", "null", "无来源", "未知", "未提供"}:
             rejected += 1
             continue
-        # Keep the original evidence intact; overlong/malformed records fail closed.
-        if len(source) > 2000 or len(snippet) > 12000:
+        chunk_id = str(item.get("chunk_id") or index + 1)
+        original_keys.add((chunk_id, source))
+        # Full returned text establishes scope, including metadata outside the
+        # short citation preview. The processor owns bounded text segmentation.
+        if len(source) > 2000:
             rejected += 1
             continue
         text = source + "\n" + snippet
@@ -178,13 +186,50 @@ def select_citations(response: dict, *, company: dict, periods: list[str],
             if occurrence_dates and not any(start <= value <= end for value in occurrence_dates):
                 rejected += 1
                 continue
-        key = (source, snippet)
+        key = (chunk_id, source)
+        # Ambiguous identities cannot be used to anchor a generated note.
+        if key in scoped and scoped[key] is not None and scoped[key]["text"] != snippet:
+            scoped[key] = None
+            rejected += 1
+            continue
+        if key not in scoped:
+            scoped[key] = {"text": snippet,
+                           "publication_dates": [value.isoformat() for value in public_dates],
+                           "visible_dates": [value.isoformat() for value in dates]}
+    for note in processing["notes"]:
+        if not isinstance(note, dict):
+            rejected += 1
+            continue
+        key = (str(note.get("chunk_id")), note.get("source"))
+        if not isinstance(note.get("source"), str) or key not in original_keys:
+            rejected += 1
+            continue
+        original = scoped.get(key)
+        if original is None:
+            # The original may have been explicitly rejected by scope checks.
+            continue
+        start_offset, end_offset = note.get("start"), note.get("end")
+        quote, summary = note.get("quote"), note.get("summary")
+        if (type(start_offset) is not int or type(end_offset) is not int
+                or not 0 <= start_offset < end_offset <= len(original["text"])
+                or not isinstance(quote, str) or not quote.strip()
+                or quote not in original["text"][start_offset:end_offset]
+                or not isinstance(summary, str) or not summary.strip()
+                or not isinstance(note.get("segment_id"), str) or not note["segment_id"]):
+            rejected += 1
+            continue
+        key = note["segment_id"]
         if key in seen:
+            rejected += 1
             continue
         seen.add(key)
-        accepted.append({"source": source, "text": snippet,
-                         "publication_dates": [value.isoformat() for value in public_dates],
-                         "visible_dates": [value.isoformat() for value in dates]})
+        accepted.append({"source": note["source"],
+                         "text": original["text"][start_offset:end_offset],
+                         "quote": quote, "summary": summary,
+                         "tool_result_id": processing.get("result_id"),
+                         **{key: note[key] for key in ("segment_id", "chunk_id", "start", "end")},
+                         "publication_dates": original["publication_dates"],
+                         "visible_dates": original["visible_dates"]})
     return accepted, rejected
 
 

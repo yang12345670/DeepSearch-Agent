@@ -1,0 +1,44 @@
+{
+  "chunks": [
+    {
+      "chunk_id": "filing-14e82ee25fa529e799b0",
+      "text": "Apple Inc. (AAPL) 10-K FY2024; fiscal period ended: 2024-09-28; filing date: 2024-11-01; PDF page: 4.\nSource: https://s2.q4cdn.com/470004039/files/doc_earnings/2024/q4/filing/10-Q4-2024-As-Filed.pdf#page=4\nOriginal filing excerpt (whitespace normalized):\nThe Company designs, manufactures and markets smartphones, personal computers, tablets, wearables and accessories, and sells a variety of related services. The Company’s fiscal year is the 52- or 53-week period that ends on the last Saturday of September.",
+      "metadata": {
+        "source": "AAPL 10-K 2024 filing-date 2024-11-01 Item 1 Business and services.md",
+        "chunk_index": 0,
+        "doc_index": 0,
+        "block_type": "text"
+      }
+    },
+    {
+      "chunk_id": "filing-c261740f5ef9c5bda359",
+      "text": "Apple Inc. (AAPL) 10-K FY2024; fiscal period ended: 2024-09-28; filing date: 2024-11-01; PDF page: 10.\nSource: https://s2.q4cdn.com/470004039/files/doc_earnings/2024/q4/filing/10-Q4-2024-As-Filed.pdf#page=10\nOriginal filing excerpt (whitespace normalized):\nThe Company’s products and services are offered in highly competitive global markets characterized by aggressive price competition and resulting downward pressure on gross margins, frequent introduction of new products and services, short product life cycles, evolving industry standards, continual improvement in product price and performance characteristics, rapid adoption of technological advancements by competitors, and price sensitivity on the part of consumers and businesses.",
+      "metadata": {
+        "source": "AAPL 10-K 2024 filing-date 2024-11-01 Item 1A Risk Factors Competition.md",
+        "chunk_index": 0,
+        "doc_index": 1,
+        "block_type": "text"
+      }
+    },
+    {
+      "chunk_id": "filing-5a71527d6a006605d52e",
+      "text": "Apple Inc. (AAPL) 10-K FY2024; fiscal period ended: 2024-09-28; filing date: 2024-11-01; PDF page: 11.\nSource: https://s2.q4cdn.com/470004039/files/doc_earnings/2024/q4/filing/10-Q4-2024-As-Filed.pdf#page=11\nOriginal filing excerpt (whitespace normalized):\nThe Company relies on single-source outsourcing partners in the U.S., Asia and Europe to supply and manufacture many components, and on outsourcing partners primarily located in Asia, for final assembly of substantially all of the Company’s hardware products. Any failure of these partners to perform can have a negative impact on the Company’s cost or supply of components or finished goods.",
+      "metadata": {
+        "source": "AAPL 10-K 2024 filing-date 2024-11-01 Item 1A Risk Factors Supply chain.md",
+        "chunk_index": 0,
+        "doc_index": 2,
+        "block_type": "text"
+      }
+    },
+    {
+      "chunk_id": "filing-7c837edef871f2748f1a",
+      "text": "Apple Inc. (AAPL) 10-K FY2024; fiscal period ended: 2024-09-28; filing date: 2024-11-01; PDF page: 43.\nSource: https://s2.q4cdn.com/470004039/files/doc_earnings/2024/q4/filing/10-Q4-2024-As-Filed.pdf#page=43\nOriginal filing excerpt (whitespace normalized):\nOn September 10, 2024, the ECJ announced that it had set aside the 2020 judgment of the General Court and confirmed the Commission’s 2016 State Aid Decision. As a result, during the fourth quarter of 2024 the Company recorded a one-time income tax charge of $10.2 billion, net, which represen ts $15.8 billion payable to Ireland via release of the escrow, partially offset by a U.S. foreign tax credit of $4.8 billion and a decrease in unrecognized tax benefits of $823 million.",
+      "metadata": {
+        "source": "AAPL 10-K 2024 filing-date 2024-11-01 Note 7 Income Taxes State Aid Decision.md",
+        "chunk_index": 0,
+        "doc_index": 3,
+        "block_type": "text"
+      }
+    }
+  ]
+}

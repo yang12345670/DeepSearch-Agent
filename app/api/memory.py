@@ -1,4 +1,4 @@
-"""Single-owner demo API over canonical Wiki memory, never client-selected owners."""
+"""Canonical Wiki memory API scoped to the verified owner."""
 from __future__ import annotations
 
 import logging
@@ -7,7 +7,10 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
 
+from app.api.admission import public_mutation
+from app.api.security import Principal, require_principal
 from app.bootstrap import get_memory_manager
+from app.config import settings
 from app.harness.memory.preference_scope import SCOPES
 from app.harness.memory.preference_wiki import FIELDS
 
@@ -15,6 +18,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix='/memory', tags=['Memory'])
 Category = Literal['preferences', 'background', 'interests', 'projects', 'research', 'experience']
 Scope = Literal['global', 'financial_analysis', 'company_research', 'concept_explanation']
+VerifiedPrincipal = Annotated[Principal, Depends(require_principal)]
 State = Literal['candidate', 'active', 'disputed', 'inactive', 'superseded', 'deleted']
 Revision = Annotated[StrictStr, Field(min_length=1, max_length=128)]
 Validity = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)]
@@ -90,7 +94,7 @@ def _call(operation):
 
 
 @router.get('/catalog')
-def catalog(response: Response, memory=Depends(memory_access)):
+def catalog(response: Response, principal: VerifiedPrincipal, memory=Depends(memory_access)):
     _read_only(response)
     return {'categories': [{'id': key, 'label': value} for key, value in CATEGORY_LABELS.items()],
             'scopes': SCOPES, 'fields': FIELDS, 'poll_seconds': memory.config.memory_ui_poll_seconds,
@@ -98,74 +102,77 @@ def catalog(response: Response, memory=Depends(memory_access)):
 
 
 @router.get('/items')
-def items(response: Response, category: Category | None = None, status: State | None = None,
+def items(response: Response, principal: VerifiedPrincipal, category: Category | None = None, status: State | None = None,
           cursor: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), memory=Depends(memory_access)):
     _read_only(response)
-    rows = _call(lambda: memory.memory_service().list_items('default', category=category, status=status))
+    rows = _call(lambda: memory.memory_service().list_items(principal.user_id, category=category, status=status))
     rows = [_json(row) for row in rows]
     return {'items': rows[cursor:cursor + limit],
             'next_cursor': cursor + limit if len(rows) > cursor + limit else None}
 
 
 @router.post('/items', status_code=201)
-def create_item(body: ItemCreate, response: Response, memory=Depends(memory_access)):
+def create_item(body: ItemCreate, response: Response, principal: VerifiedPrincipal, memory=Depends(memory_access)):
     _read_only(response)
     patch = body.model_dump()
     if patch['value'] is None:
         patch['value'] = patch['content']
     patch.update(op='create', status='active', origin='user_edit')
-    return _json(_call(lambda: memory.memory_service().apply_patch('default', patch, actor='user')))
+    with public_mutation(principal, config=settings):
+        return _json(_call(lambda: memory.memory_service().apply_patch(principal.user_id, patch, actor='user')))
 
 
 @router.get('/items/{item_id}')
-def read_item(item_id: str, response: Response, memory=Depends(memory_access)):
+def read_item(item_id: str, response: Response, principal: VerifiedPrincipal, memory=Depends(memory_access)):
     _read_only(response)
-    item = _call(lambda: memory.memory_service().get_item('default', item_id))
+    item = _call(lambda: memory.memory_service().get_item(principal.user_id, item_id))
     if item is None:
         raise HTTPException(404, '这条记忆不存在或已清除。')
     return _json(item)
 
 
 @router.patch('/items/{item_id}')
-def edit_item(item_id: str, body: ItemEdit, response: Response, memory=Depends(memory_access)):
+def edit_item(item_id: str, body: ItemEdit, response: Response, principal: VerifiedPrincipal, memory=Depends(memory_access)):
     _read_only(response)
-    service = memory.memory_service()
-    current = _call(lambda: service.get_item('default', item_id))
-    if current is None:
-        raise HTTPException(404, '这条记忆不存在或已清除。')
-    current = _json(current)
-    patch = {key: current[key] for key in ('category', 'scope', 'subject_id', 'key', 'value', 'content', 'title')}
-    patch.update(body.model_dump(exclude_unset=True, exclude={'expected_revision'}))
-    patch.update(op='revise', item_id=item_id, status='active', origin='user_edit')
-    return _json(_call(lambda: service.apply_patch('default', patch, body.expected_revision, actor='user')))
+    with public_mutation(principal, config=settings):
+        service = memory.memory_service()
+        current = _call(lambda: service.get_item(principal.user_id, item_id))
+        if current is None:
+            raise HTTPException(404, '这条记忆不存在或已清除。')
+        current = _json(current)
+        patch = {key: current[key] for key in ('category', 'scope', 'subject_id', 'key', 'value', 'content', 'title')}
+        patch.update(body.model_dump(exclude_unset=True, exclude={'expected_revision'}))
+        patch.update(op='revise', item_id=item_id, status='active', origin='user_edit')
+        return _json(_call(lambda: service.apply_patch(principal.user_id, patch, body.expected_revision, actor='user')))
 
 
 @router.post('/items/{item_id}/actions')
-def act_on_item(item_id: str, body: ItemAction, response: Response, memory=Depends(memory_access)):
+def act_on_item(item_id: str, body: ItemAction, response: Response, principal: VerifiedPrincipal, memory=Depends(memory_access)):
     _read_only(response)
-    return _json(_call(lambda: memory.memory_service().act('default', item_id, body.action, body.expected_revision)))
+    with public_mutation(principal, config=settings):
+        return _json(_call(lambda: memory.memory_service().act(principal.user_id, item_id, body.action, body.expected_revision)))
 
 
 @router.get('/items/{item_id}/history')
-def item_history(item_id: str, response: Response, memory=Depends(memory_access)):
+def item_history(item_id: str, response: Response, principal: VerifiedPrincipal, memory=Depends(memory_access)):
     _read_only(response)
     service = memory.memory_service()
-    return {'history': _call(lambda: service.history('default', item_id)),
-            'usage': _call(lambda: service.usages('default', item_id))}
+    return {'history': _call(lambda: service.history(principal.user_id, item_id)),
+            'usage': _call(lambda: service.usages(principal.user_id, item_id))}
 
 
 @router.get('/activity')
-def activity(response: Response, after: int = Query(0, ge=0), memory=Depends(memory_access)):
+def activity(response: Response, principal: VerifiedPrincipal, after: int = Query(0, ge=0), memory=Depends(memory_access)):
     _read_only(response)
-    return {'events': _call(lambda: memory.memory_jobs().activity('default', after=after))}
+    return {'events': _call(lambda: memory.memory_jobs().activity(principal.user_id, after=after))}
 
 
 @router.get('/jobs')
-def jobs(response: Response, memory=Depends(memory_access)):
+def jobs(response: Response, principal: VerifiedPrincipal, memory=Depends(memory_access)):
     _read_only(response)
-    rows = _call(lambda: memory.memory_jobs().list_jobs('default', limit=50))
+    rows = _call(lambda: memory.memory_jobs().list_jobs(principal.user_id, limit=50))
     keys = ('id', 'kind', 'status', 'session_id', 'attempts', 'created_at', 'updated_at', 'due_at',
-            'last_error', 'error_type', 'result', 'usage')
+            'last_error', 'error_type', 'result', 'usage', 'turn_count', 'turn_threshold')
     # Full internal job payloads include original chat/evidence. The status page
     # needs progress only; never echo proposals or credential-bearing sources.
     summaries = []
@@ -178,20 +185,29 @@ def jobs(response: Response, memory=Depends(memory_access)):
     return {'jobs': summaries}
 
 
+def _policy_response(memory, policy):
+    return {'policy': policy,
+            'automatic_learning_available': memory.config.memory_auto_learning_enabled}
+
+
 @router.get('/policy')
-def policy(response: Response, memory=Depends(memory_access)):
+def policy(response: Response, principal: VerifiedPrincipal, memory=Depends(memory_access)):
     _read_only(response)
-    return {'policy': _call(lambda: memory.memory_jobs().policy('default'))}
+    return _policy_response(memory, _call(lambda: memory.memory_jobs().policy(principal.user_id)))
 
 
 @router.put('/policy')
-def set_policy(body: PolicyEdit, response: Response, memory=Depends(memory_access)):
+def set_policy(body: PolicyEdit, response: Response, principal: VerifiedPrincipal, memory=Depends(memory_access)):
     _read_only(response)
-    return {'policy': _call(lambda: memory.memory_jobs().set_policy('default', body.category, body.enabled))}
+    if body.enabled and not memory.config.memory_auto_learning_enabled:
+        raise HTTPException(409, '自动学习已在服务配置中关闭。')
+    with public_mutation(principal, config=settings):
+        updated = _call(lambda: memory.memory_jobs().set_policy(principal.user_id, body.category, body.enabled))
+        return _policy_response(memory, updated)
 
 
 @router.get('/export')
-def export(memory=Depends(memory_access)):
-    content = _call(lambda: memory.memory_service().export('default'))
+def export(principal: VerifiedPrincipal, memory=Depends(memory_access)):
+    content = _call(lambda: memory.memory_service().export(principal.user_id))
     return Response(content, media_type='text/markdown', headers={
         'Cache-Control': 'no-store', 'Content-Disposition': 'attachment; filename="memory-wiki.md"'})

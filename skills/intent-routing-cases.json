@@ -1,18 +1,138 @@
 {
-  "schema_version": 1,
-  "purpose": "路由效果集：含普通问答、歧义、上下文与相邻意图；不是已测准确率。工具执行与证据正确性须单独验证。",
+  "schema_version": 2,
+  "purpose": "单次 Jev 十二选一路由效果集：含固定 workflow、协作、通用问答及边界；不是已测准确率。工具执行与证据正确性须单独验证。",
   "cases": [
-    {"id":"route-annual","query":"苹果最近三个已披露财年的营收是多少？","expected":{"route":"sec-annual-financial-analysis"}},
-    {"id":"route-general-greeting","query":"你好","expected":{"status":"general"}},
-    {"id":"route-general-concept","query":"什么是净利率？请解释公式，不用查公司。","expected":{"status":"general"}},
-    {"id":"route-general-unrelated","query":"帮我写一个 Python 列表去重函数。","expected":{"status":"general"}},
-    {"id":"route-followup-company","query":"那微软呢？","history":[{"role":"user","content":"苹果最近三个完整财年的营收是多少？"},{"role":"assistant","content":"上面是苹果最近三个完整财年的营收表。"}],"expected":{"route":"sec-annual-financial-analysis"}},
-    {"id":"route-followup-cause","query":"为什么会下降？","history":[{"role":"user","content":"苹果最近一年的净利润同比是多少？"},{"role":"assistant","content":"示例数据中的净利润同比下降。"}],"expected":{"route":"earnings-change-explanation"}},
-    {"id":"route-ambiguous-goal","query":"帮我处理苹果那个问题；我可能想查营收，也可能是分析风险，现在没确定。","expected":{"status":"clarify"}},
-    {"id":"route-ambiguous-company","query":"介绍 Mercury 的商业模式。","expected":{"route":"company-business-overview"}},
-    {"id":"route-multi-dimension","query":"做苹果研究简报，包含业务、财务和主要风险，不需要 PDF。","expected":{"route":"company-research-brief"}},
-    {"id":"route-narrow-no-export","query":"只查苹果上一完整财年的现金余额，不要研究报告。","expected":{"route":"sec-annual-financial-analysis"}},
-    {"id":"route-business-english","query":"Based on the filings in our knowledge base, explain how Microsoft makes money and who its customers are.","expected":{"route":"company-business-overview"}},
-    {"id":"route-filing-versus-risk","query":"对照苹果前后两年年报，哪些风险段落的措辞变了？","expected":{"route":"filing-change-comparison"}}
+    {
+      "id": "route-annual",
+      "query": "苹果最近三个已披露财年的营收是多少？",
+      "expected": {
+        "route": "sec-annual-financial-analysis"
+      }
+    },
+    {
+      "id": "route-general-greeting",
+      "query": "你好",
+      "expected": {
+        "route": "general"
+      }
+    },
+    {
+      "id": "route-general-concept",
+      "query": "什么是净利率？请解释公式，不用查公司。",
+      "expected": {
+        "route": "general"
+      }
+    },
+    {
+      "id": "route-general-unrelated",
+      "query": "帮我写一个 Python 列表去重函数。",
+      "expected": {
+        "route": "general"
+      }
+    },
+    {
+      "id": "route-followup-company",
+      "query": "那微软呢？",
+      "history": [
+        {
+          "role": "user",
+          "content": "苹果最近三个完整财年的营收是多少？"
+        },
+        {
+          "role": "assistant",
+          "content": "上面是苹果最近三个完整财年的营收表。"
+        }
+      ],
+      "expected": {
+        "route": "sec-annual-financial-analysis"
+      }
+    },
+    {
+      "id": "route-followup-cause",
+      "query": "为什么会下降？",
+      "history": [
+        {
+          "role": "user",
+          "content": "苹果最近一年的净利润同比是多少？"
+        },
+        {
+          "role": "assistant",
+          "content": "示例数据中的净利润同比下降。"
+        }
+      ],
+      "expected": {
+        "route": "earnings-change-explanation"
+      }
+    },
+    {
+      "id": "route-ambiguous-goal",
+      "query": "帮我处理苹果那个问题；我可能想查营收，也可能是分析风险，现在没确定。",
+      "expected": {
+        "route": "general"
+      }
+    },
+    {
+      "id": "route-ambiguous-company",
+      "query": "介绍 Mercury 的商业模式。",
+      "expected": {
+        "route": "company-business-overview"
+      }
+    },
+    {
+      "id": "route-multi-dimension",
+      "query": "做苹果研究简报，包含业务、财务和主要风险，不需要 PDF。",
+      "expected": {
+        "route": "company-research-brief"
+      }
+    },
+    {
+      "id": "route-narrow-no-export",
+      "query": "只查苹果上一完整财年的现金余额，不要研究报告。",
+      "expected": {
+        "route": "sec-annual-financial-analysis"
+      }
+    },
+    {
+      "id": "route-business-english",
+      "query": "Based on the filings in our knowledge base, explain how Microsoft makes money and who its customers are.",
+      "expected": {
+        "route": "company-business-overview"
+      }
+    },
+    {
+      "id": "route-filing-versus-risk",
+      "query": "对照苹果前后两年年报，哪些风险段落的措辞变了？",
+      "expected": {
+        "route": "filing-change-comparison"
+      }
+    },
+    {
+      "id": "route-team-independent-review",
+      "query": "请研究苹果最近一个完整财年：一、营收和净利润；二、主营业务与产品；三、供应链风险。请三个成员分别取证、互相核对，再综合结论。",
+      "expected": {
+        "route": "team"
+      }
+    },
+    {
+      "id": "route-team-complementary-workflows",
+      "query": "请研究苹果最近一个完整财年：一、营收、净利润和净利率；二、重大事件时间线。",
+      "expected": {
+        "route": "team"
+      }
+    },
+    {
+      "id": "route-one-lookup-with-role-count",
+      "query": "请三个成员帮我查苹果最近一个财年的营收是多少。",
+      "expected": {
+        "route": "sec-annual-financial-analysis"
+      }
+    },
+    {
+      "id": "route-single-timeline",
+      "query": "按时间整理苹果2024年的公告与重大事件。",
+      "expected": {
+        "route": "company-event-timeline"
+      }
+    }
   ]
 }

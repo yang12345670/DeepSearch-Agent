@@ -1,6 +1,6 @@
 ---
 name: debt-liquidity-review
-description: Use when a user asks about debt maturities, cash available to meet obligations, liquidity or debt pressure, including cash/assets/equity figures combined with debt disclosure. 适用于现金资产权益与债务到期说明的组合、偿债能力和流动性；仅查询现金余额使用年度财务分析。缺字段或不支持的比率在执行时报告，不改变请求的偿债意图。
+description: 分析单家公司的债务到期、偿债能力、现金保障和流动性压力；仅查询现金余额归入 sec-annual-financial-analysis。
 ---
 
 # 偿债与流动性资料评估
@@ -33,7 +33,7 @@ description: Use when a user asks about debt maturities, cash available to meet 
 ## 实际工具与能力边界
 
 - `analyze_financials`：可取 `cash`、`assets`、`equity`，需要现金生成背景时再取 `operating_cash_flow`。
-- `search_knowledge_base(query)`：检索已入库债务、到期安排、受限现金、授信和契约披露。
+- `rag(query)`：检索已入库债务、到期安排、受限现金、授信和契约披露。
 - `generate_pdf`：仅明确要求导出时使用；财务取数成功后传标题和可选文件名，由执行器填正文。
 - 这里查询原始金额通常使用 `metrics=[]`；不要传入不存在的比率枚举。
 
@@ -52,7 +52,7 @@ description: Use when a user asks about debt maturities, cash available to meet 
 7. 债务披露区分账面金额、合同偿付额、租赁负债、担保与或有义务；未说明定义时不混加。
 8. 区分现金及现金等价物、受限现金、短期投资和未使用授信；不把授信总额当作已可无条件提款的现金。
 9. 有来源的契约、融资安排或到期日期可以作为披露摘要；没有完整数据不判断是否满足全部契约。
-10. 保留财务工具原文与独立检索回答；一项失败不掩盖成功部分，也不把缺失写成零债务或无风险。
+10. 保留财务工具原文与独立文字证据；固定 Skill 使用通过相关性筛查的引用，显式 ReAct 追加证据整理结果。一项失败不掩盖成功部分，也不把缺失写成零债务或无风险。
 
 检索问题应具体，例如“指定公司、已取得财年、债务注释中的到期安排及来源”。
 如果只有零散片段，报告“目前检索证据不足以覆盖完整到期表”，不能推断未出现的年度没有还款。
@@ -66,7 +66,7 @@ description: Use when a user asks about debt maturities, cash available to meet 
 | 一项未使用授信披露 | 该披露的额度及已知条件 | 随时无条件可提款或一定能再融资 |
 | 契约条款与公司说明 | 条款及管理层所述合规情况 | 本项目已复算所有契约并保证不违约 |
 
-当前最终回答组合器只保留确定性财务结果与检索回答，不自动保留外层新增的偿债评分或分析矩阵。
+显式 ReAct 最终回答组合器保留确定性财务结果与证据整理结果，不自动保留外层新增的评分。自动模式可单独执行本 Skill 或由团队复用，并按证据整理文字；所有路径都不提供未经实现和校验的偿债评分或计算矩阵。
 缺少关键负债与现金可用性数据时，结果只能标明部分覆盖；不能把“现金多”替代完整偿债结论。
 完整计算仍需新增债务、流动项目和利息字段、期间与定义校验、公式实现及效果验证。
 银行/保险问题优先检索对应资本和监管流动性披露；当前没有 CET1、LCR 等计算能力，不伪装完成。
@@ -86,7 +86,7 @@ description: Use when a user asks about debt maturities, cash available to meet 
 }
 ```
 
-随后用 `search_knowledge_base` 检索 AAPL 相关财年的债务到期披露。
+随后用 `rag` 检索 AAPL 相关财年的债务到期披露。
 通过条件：三项均为期末值；文字证据独立引用；若年报未入库，保留表格并报告缺口，不编造到期计划。
 
 ### 边界：银行与不支持的比率

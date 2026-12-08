@@ -1,0 +1,8 @@
+# Build context is allowlisted so .env, user data and application code never reach Docker.
+**
+!containers/
+!containers/tools/
+!containers/tools/Dockerfile
+!containers/tools/requirements.txt
+!sandbox_worker/
+!sandbox_worker/*.py

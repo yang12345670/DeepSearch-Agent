@@ -1,6 +1,6 @@
 ---
 name: filing-change-comparison
-description: Use when a user asks what changed, was added or removed between two filings or reporting periods, including this year versus last year risk disclosures. 适用于两期财报文字、风险措辞、新增风险和业务披露对照；报告期间尚未明确时仍属于此意图，由后续参数校验澄清。全文红线和新增删除证据可能不可用，执行时报告缺口。
+description: 比较两期报告的文字披露，包括新增、删除或变化的业务描述与风险。
 ---
 
 # 财报披露变化对照
@@ -21,7 +21,7 @@ description: Use when a user asks what changed, was added or removed between two
 
 当前状态：**limited**（片段对照）；完整逐字差异为 **requires_tooling**。
 
-可调用的工具只有 `search_knowledge_base(query)`，返回综合回答、引用片段和来源。
+可调用的工具只有 `rag(query)`；Harness 保存原文并返回分批处理记录 `evidence_processing.notes`、原文引句和来源。
 查询中写入年份或公告编号只是检索提示，当前 API 没有文档版本锁定、章节或日期过滤参数。
 工具也不返回完整章节，不能据此计算全文相似度、变化比例或证明不存在其他变化。
 不调用不存在的 `fetch_filing`、`compare_filings`、`diff_text`，也不把其他 skill 名称当成工具。
@@ -33,11 +33,11 @@ description: Use when a user asks what changed, was added or removed between two
 
 1. **固定对照口径。** 记录公司、表单类型、期间、章节、版本标识和披露日期。
    缺失字段写“未核验”；不得根据文件名中的一个年份推断全部元数据。
-2. **分别取证。** 若用户已提供身份明确的双侧片段，可直接比较这些材料并注明由用户提供、未独立核验；否则只为尚缺的一侧调用 `search_knowledge_base`，双侧都缺时各检索一次。
+2. **分别取证。** 若用户已提供身份明确的双侧片段，可直接比较这些材料并注明由用户提供、未独立核验；否则只为尚缺的一侧调用 `rag`，双侧都缺时各检索一次。
    查询明确要求仅使用指定公司的指定报告，保留章节、原文片段及来源。
    两侧查询使用相同主题，避免一侧是 Item 1A、另一侧是新闻转述。
-3. **检查返回证据。** 核对 `citations[].source` 与 `snippet` 能否支持公司、期间和主张。
-   `answer` 是生成式综合结果，不能因为有答案就认定找到了指定原文。
+3. **检查返回证据。** 先确认全部批次处理完成，再对照原始证据核验公司、期间与版本，使用 `notes[].quote` 与 `source` 支持主张。
+   `summary` 是生成式摘要，不能因为有摘要就认定找到了指定版本全文。
    引用身份不明或不支持结论时，最多进行一次更具体的补查；仍不明则标记不可对照。
 4. **按主题配对。** 匹配两侧讲述的同一业务、风险或政策，不只按段落位置匹配。
    对旧版术语改名、新版章节搬移、表述合并，先列为可能重组，不先判定新增风险。

@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 from uuid import uuid4
 
 from app.config import settings
+from app.contracts.collaboration import strip_collaboration_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -35,38 +36,40 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _connect(*, existing_only: bool = False) -> sqlite3.Connection:
+def _connect(*, existing_only: bool = False, db_path=None) -> sqlite3.Connection:
     """Open a new connection. SQLite handles its own locking for short writes."""
-    _ensure_schema(existing_only=existing_only)
+    path = Path(db_path) if db_path is not None else _DB_PATH
+    _ensure_schema(existing_only=existing_only, db_path=path)
     if existing_only:
         conn = sqlite3.connect(
-            _DB_PATH.resolve().as_uri() + "?mode=rw", uri=True,
+            path.resolve().as_uri() + "?mode=rw", uri=True,
             timeout=settings.chat_db_timeout,
         )
     else:
-        conn = sqlite3.connect(str(_DB_PATH), timeout=settings.chat_db_timeout)
+        conn = sqlite3.connect(str(path), timeout=settings.chat_db_timeout)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
-def _ensure_schema(*, existing_only: bool = False) -> None:
+def _ensure_schema(*, existing_only: bool = False, db_path=None) -> None:
     global _initialized, _initialized_path
-    if existing_only and not _DB_PATH.is_file():
+    path = Path(db_path) if db_path is not None else _DB_PATH
+    if existing_only and not path.is_file():
         raise SessionOwnershipError("Session is not owned by this user")
-    if _initialized and _initialized_path == _DB_PATH:
+    if _initialized and _initialized_path == path:
         return
     with _init_lock:
-        if _initialized and _initialized_path == _DB_PATH:
+        if _initialized and _initialized_path == path:
             return
         if existing_only:
             conn = sqlite3.connect(
-                _DB_PATH.resolve().as_uri() + "?mode=rw", uri=True,
+                path.resolve().as_uri() + "?mode=rw", uri=True,
                 timeout=settings.chat_db_timeout,
             )
         else:
-            _DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(_DB_PATH), timeout=settings.chat_db_timeout)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(path), timeout=settings.chat_db_timeout)
         try:
             conn.executescript(
                 """
@@ -134,6 +137,15 @@ def _ensure_schema(*, existing_only: bool = False) -> None:
                 );
                 CREATE INDEX IF NOT EXISTS idx_archives_session_created
                     ON research_archives(session_id, created_at DESC, id);
+                CREATE TABLE IF NOT EXISTS chat_turn_receipts (
+                    session_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    receipt_json TEXT NOT NULL,
+                    PRIMARY KEY (session_id, run_id),
+                    FOREIGN KEY (session_id) REFERENCES chat_sessions(session_id) ON DELETE CASCADE
+                );
                 """
             )
             conn.execute("BEGIN IMMEDIATE")
@@ -150,7 +162,7 @@ def _ensure_schema(*, existing_only: bool = False) -> None:
         finally:
             conn.close()
         _initialized = True
-        _initialized_path = _DB_PATH
+        _initialized_path = path
 
 
 def _validate_owner_ids(session_id: str, user_id: str) -> None:
@@ -159,7 +171,9 @@ def _validate_owner_ids(session_id: str, user_id: str) -> None:
 
 
 @contextmanager
-def _owned_connection(session_id: str, user_id: str, *, write: bool = False):
+def _owned_connection(
+    session_id: str, user_id: str, *, write: bool = False, allow_legacy: bool = False,
+):
     """Check ownership in the same transaction as all following operations.
 
     Unlike ensure_session_owner, this never creates a database or claims a
@@ -175,7 +189,9 @@ def _owned_connection(session_id: str, user_id: str, *, write: bool = False):
             owner = conn.execute(
                 "SELECT user_id FROM chat_sessions WHERE session_id = ?", (session_id,),
             ).fetchone()
-            if owner is None or owner["user_id"] != user_id:
+            if owner is None or (
+                owner["user_id"] != user_id and not (allow_legacy and owner["user_id"] is None)
+            ):
                 raise SessionOwnershipError("Session is not owned by this user")
             yield conn
     finally:
@@ -219,7 +235,7 @@ def _load_json_object(value: str, name: str) -> Dict:
     return result
 
 
-def _claim_session(conn, session_id: str, user_id: str, title: str) -> None:
+def _claim_session(conn, session_id: str, user_id: str, title: str, *, allow_legacy: bool = True) -> None:
     _validate_owner_ids(session_id, user_id)
     if conn.execute("SELECT 1 FROM memory_source_fences WHERE session_id=?", (session_id,)).fetchone():
         raise SessionOwnershipError("Session has been deleted and cannot be recreated")
@@ -232,20 +248,22 @@ def _claim_session(conn, session_id: str, user_id: str, title: str) -> None:
             "INSERT INTO chat_sessions (session_id, title, preview, created_at, last_active, user_id) "
             "VALUES (?, ?, '', ?, ?, ?)", (session_id, title, now, now, user_id),
         )
-    elif row["user_id"] is None:
-        # Old sessions predate ownership. First caller claims them under a write lock.
+    elif row["user_id"] is None and allow_legacy:
+        # Old sessions remain available to callers explicitly permitted to claim them.
         conn.execute("UPDATE chat_sessions SET user_id = ? WHERE session_id = ?", (user_id, session_id))
     elif row["user_id"] != user_id:
         raise SessionOwnershipError("Session belongs to another user")
 
 
-def ensure_session_owner(session_id: str, user_id: str, title: str = "New Chat") -> None:
+def ensure_session_owner(
+    session_id: str, user_id: str, title: str = "New Chat", *, allow_legacy: bool = True,
+) -> None:
     """Create or claim a session atomically; ownership failures are never swallowed."""
     conn = _connect()
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            _claim_session(conn, session_id, user_id, title)
+            _claim_session(conn, session_id, user_id, title, allow_legacy=allow_legacy)
     finally:
         conn.close()
 
@@ -392,9 +410,9 @@ def save_research_archive(
 ) -> str:
     """Snapshot a committed research turn and its currently available evidence.
 
-    Only source-message text and structured scope are accepted. The original
-    answer can include browser metadata tags. Repeating the same request returns
-    its original ID, even if more evidence subsequently arrives for that run.
+    Only source-message text and structured scope are accepted. The archived
+    answer retains citations and delivery metadata. Repeating the same request
+    returns its original ID even if more evidence subsequently arrives.
     """
     for name, value in (("run_id", run_id), ("skill_id", skill_id)):
         _archive_text_id(value, name)
@@ -405,6 +423,7 @@ def save_research_archive(
     if type(citations) is not list or type(artifacts) is not list:
         raise ValueError("citations and artifacts must be JSON lists")
     _dump_json_object(parameters, "parameters")
+    answer = strip_collaboration_metadata(answer)
     payload = {"skill_id": skill_id, "query": query, "answer": answer,
                "parameters": parameters, "status": status,
                "citations": citations, "artifacts": artifacts}
@@ -429,7 +448,7 @@ def save_research_archive(
             "WHERE session_id = ? AND run_id = ? ORDER BY id", (session_id, run_id),
         ).fetchall()
         if (len(pair) != 2 or pair[0]["role"] != "user" or pair[1]["role"] != "assistant"
-                or pair[0]["content"] != query or pair[1]["content"] != answer):
+                or pair[0]["content"] != query or strip_collaboration_metadata(pair[1]["content"]) != answer):
             raise ValueError("archive must match a committed user/assistant turn")
         intervening = conn.execute(
             "SELECT 1 FROM chat_messages WHERE session_id = ? AND id > ? AND id < ? LIMIT 1",
@@ -711,28 +730,91 @@ def load_history_page(
         return [dict(row) for row in rows]
 
 
+def _finish_task_team(conn, task, status: str) -> None:
+    """Seal the derived team board inside the task's terminal transaction."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='team_runs'").fetchone():
+        return
+    board = conn.execute("SELECT status FROM team_runs WHERE run_id=? AND session_id=? AND user_id=?",
+                         (task['task_id'], task['session_id'], task['user_id'])).fetchone()
+    if board is None or board['status'] != 'running':
+        return
+    terminal = status if status in {'complete', 'partial', 'cancelled'} else 'failed'
+    pending = 'cancelled' if terminal == 'cancelled' else 'failed'
+    result = json.dumps({'value': {'reason': 'Root delivery ended before this task completed'}})
+    conn.execute("UPDATE team_tasks SET status=?,revision=revision+1,result=? WHERE run_id=? AND status IN ('pending','running')",
+                 (pending, result, task['task_id']))
+    conn.execute("UPDATE team_runs SET status=? WHERE run_id=?", (terminal, task['task_id']))
+
+
 def commit_turn(
     session_id: str, user_id: str, query: str, assistant_content: str,
     scope: Optional[Dict], run_id: str, *, memory_job_store=None,
     archive_payload: Optional[Dict] = None, memory_priority: bool = False,
-) -> None:
+    task_generation: int | None = None, db_path=None,
+) -> Dict:
     """Commit a complete pair and its scope together, or leave all three absent.
 
     SQL NULL marks a legacy row. JSON null marks a new turn that explicitly
     clears inheritable scope, so answer text cannot override structured state.
     """
-    serialized_scope = json.dumps(scope, ensure_ascii=False, allow_nan=False)
+    from app.runtime.storage.task_store import TaskStore, TaskConflict
+    _validate_owner_ids(session_id, user_id)
+    _archive_text_id(run_id, "run_id")
+    if not isinstance(query, str) or not isinstance(assistant_content, str):
+        raise ValueError("query and assistant_content must be strings")
+    serialized_scope = json.dumps(scope, ensure_ascii=False, allow_nan=False, sort_keys=True)
+    payload_json = json.dumps({"query": query, "assistant_content": assistant_content,
+                               "scope": scope, "archive": archive_payload},
+                              ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    path = Path(db_path) if db_path is not None else _DB_PATH
     jobs = memory_job_store
     if jobs is None and archive_payload is not None:
         from app.runtime.storage.memory_jobs import MemoryJobStore
-        jobs = MemoryJobStore(_DB_PATH)
-    if jobs is not None and Path(jobs.db_path).resolve() != _DB_PATH.resolve():
+        jobs = MemoryJobStore(path)
+    if jobs is not None and Path(jobs.db_path).resolve() != path.resolve():
         raise ValueError("Memory jobs must share the chat commit database")
-    conn = _connect()
+    conn = _connect(db_path=path)
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
+            task = None
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='execution_tasks'").fetchone():
+                task = conn.execute("SELECT * FROM execution_tasks WHERE task_id=?", (run_id,)).fetchone()
+            if task is not None:
+                if (task["session_id"], task["user_id"]) != (session_id, user_id):
+                    raise TaskConflict("Task commit identity differs from its admission")
+                # A completed receipt wins a racing cancellation. A deleted
+                # session still rejects retries, even for already completed work.
+                if task["status"] != "completed" or task["cancel_requested"]:
+                    TaskStore._live(conn, task, task_generation)
             _claim_session(conn, session_id, user_id, query[:30] or "New Chat")
+            prior = conn.execute("SELECT * FROM chat_turn_receipts WHERE session_id=? AND run_id=?",
+                                 (session_id, run_id)).fetchone()
+            if prior is not None:
+                if prior["user_id"] != user_id or prior["payload_json"] != payload_json:
+                    raise TaskConflict("Run ID was already committed with different content")
+                return json.loads(prior["receipt_json"])
+            if task is not None:
+                TaskStore._live(conn, task, task_generation)
+                if task_generation is None:
+                    raise TaskConflict("Durable finalization requires its attempt generation")
+                prepared = conn.execute("SELECT value_json FROM execution_snapshots WHERE task_id=? AND key='result'", (run_id,)).fetchone()
+                if prepared is None:
+                    raise TaskConflict("Durable finalization requires a prepared result")
+            # Existing inline turns predate receipts. Recognize exact complete
+            # pairs on retry; never silently append to a partial or changed run.
+            previous_pair = conn.execute("SELECT id,role,content,scope_json FROM chat_messages WHERE session_id=? AND run_id=? ORDER BY id", (session_id, run_id)).fetchall()
+            if previous_pair:
+                if (len(previous_pair) != 2 or previous_pair[0]["role"] != "user"
+                        or previous_pair[1]["role"] != "assistant"
+                        or previous_pair[0]["content"] != query
+                        or previous_pair[1]["content"] != assistant_content
+                        or json.loads(previous_pair[1]["scope_json"] or "null") != scope):
+                    raise TaskConflict("Run ID already has a different or incomplete turn")
+                receipt = {"run_id": run_id, "message_ids": [row["id"] for row in previous_pair]}
+                conn.execute("INSERT INTO chat_turn_receipts VALUES(?,?,?,?,?)",
+                             (session_id, run_id, user_id, payload_json, json.dumps(receipt)))
+                return receipt
             now = _now()
             user_cursor = conn.execute(
                 "INSERT INTO chat_messages (session_id, role, content, created_at, run_id) "
@@ -751,6 +833,15 @@ def commit_turn(
                 jobs.enqueue_turn(conn, user_id, session_id, run_id,
                                   [user_cursor.lastrowid, assistant_cursor.lastrowid],
                                   archive_payload=archive_payload, priority=memory_priority)
+            receipt = {"run_id": run_id, "message_ids": [user_cursor.lastrowid, assistant_cursor.lastrowid]}
+            receipt_json = json.dumps(receipt, separators=(",", ":"))
+            conn.execute("INSERT INTO chat_turn_receipts VALUES(?,?,?,?,?)",
+                         (session_id, run_id, user_id, payload_json, receipt_json))
+            if task is not None:
+                _finish_task_team(conn, task, json.loads(prepared['value_json']).get('workflow_status'))
+                conn.execute("UPDATE execution_tasks SET status='completed',commit_receipt_json=?,error_code=NULL,resume_requested=0,updated_at=? WHERE task_id=?",
+                             (receipt_json, now, run_id))
+            return receipt
     finally:
         conn.close()
 
@@ -791,28 +882,47 @@ def create_session(session_id: str, title: str = "New Chat") -> Optional[Dict]:
         return None
 
 
-def list_sessions() -> List[Dict]:
+def list_sessions(*, user_id: str | None = None, allow_legacy: bool = False) -> List[Dict]:
     try:
         conn = _connect()
         try:
+            clause = "" if user_id is None else "WHERE user_id = ? OR (? AND user_id IS NULL) "
+            params = () if user_id is None else (user_id, allow_legacy)
             rows = conn.execute(
-                "SELECT * FROM chat_sessions ORDER BY last_active DESC"
+                "SELECT * FROM chat_sessions " + clause + "ORDER BY last_active DESC", params,
             ).fetchall()
             return [dict(r) for r in rows]
         finally:
             conn.close()
     except Exception as e:
+        if user_id is not None:
+            raise
         logger.error("list_sessions failed: %s", e)
         return []
 
 
-def update_session(session_id: str, **fields) -> None:
+@contextmanager
+def _session_connection(session_id: str, user_id: str | None, *, write: bool = False, allow_legacy: bool = False):
+    if user_id is not None:
+        with _owned_connection(session_id, user_id, write=write, allow_legacy=allow_legacy) as conn:
+            yield conn
+        return
+    conn = _connect()
+    try:
+        with conn:
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            yield conn
+    finally:
+        conn.close()
+
+
+def update_session(session_id: str, *, user_id: str | None = None, allow_legacy: bool = False, **fields) -> None:
     fields = {key: value for key, value in fields.items() if key in {"title", "preview"}}
     if not fields:
         return
     try:
-        conn = _connect()
-        try:
+        with _session_connection(session_id, user_id, write=True, allow_legacy=allow_legacy) as conn:
             fields["last_active"] = _now()
             cols = ", ".join(f"{k} = ?" for k in fields)
             params = list(fields.values()) + [session_id]
@@ -820,18 +930,15 @@ def update_session(session_id: str, **fields) -> None:
                 f"UPDATE chat_sessions SET {cols} WHERE session_id = ?",
                 params,
             )
-            conn.commit()
-        finally:
-            conn.close()
     except Exception as e:
+        if user_id is not None:
+            raise
         logger.error("update_session failed: %s", e)
 
 
-def delete_session(session_id: str) -> bool:
+def delete_session(session_id: str, *, user_id: str | None = None, allow_legacy: bool = False) -> bool:
     try:
-        conn = _connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        with _session_connection(session_id, user_id, write=True, allow_legacy=allow_legacy) as conn:
             row = conn.execute("SELECT user_id FROM chat_sessions WHERE session_id=?", (session_id,)).fetchone()
             if row is not None:
                 from app.runtime.storage.memory_jobs import MemoryJobStore
@@ -839,15 +946,16 @@ def delete_session(session_id: str) -> bool:
                 jobs = object.__new__(MemoryJobStore)
                 jobs.db_path, jobs.config = _DB_PATH, None
                 jobs.fence_source(conn, row["user_id"] or "legacy", session_id)
+                from app.runtime.storage.task_store import TaskStore
+                TaskStore.fence_session(conn, session_id)
             conn.execute(
                 "DELETE FROM chat_sessions WHERE session_id = ?",
                 (session_id,),
             )
-            conn.commit()
-            return True
-        finally:
-            conn.close()
+        return True
     except Exception as e:
+        if user_id is not None:
+            raise
         logger.error("delete_session failed: %s", e)
         return False
 
@@ -882,18 +990,17 @@ def save_message(session_id: str, role: str, content: str) -> None:
         logger.error("save_message failed: %s", e)
 
 
-def get_messages(session_id: str) -> List[Dict]:
+def get_messages(session_id: str, *, user_id: str | None = None, allow_legacy: bool = False) -> List[Dict]:
     try:
-        conn = _connect()
-        try:
+        with _session_connection(session_id, user_id, allow_legacy=allow_legacy) as conn:
             rows = conn.execute(
-                "SELECT role, content, created_at FROM chat_messages "
+                "SELECT role, content, created_at, run_id FROM chat_messages "
                 "WHERE session_id = ? ORDER BY created_at ASC, id ASC",
                 (session_id,),
             ).fetchall()
             return [dict(r) for r in rows]
-        finally:
-            conn.close()
     except Exception as e:
+        if user_id is not None:
+            raise
         logger.error("get_messages failed: %s", e)
         return []

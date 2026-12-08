@@ -1,0 +1,284 @@
+{
+  "schema_version": 1,
+  "description": "Fixed historical Apple FY2024 corpus. Supply a fixture root containing public index/chunks.json and normalized financial-cache JSON. Case expectations use the originally disclosed 2024-11-01 figures. Scope excludes router accuracy, retrieval ranking, data freshness and Docker execution. Controlled omissions are labelled stress tests and cannot establish natural quality improvement. Natural test cases are withheld from mutation selection; corpus does not establish cross-issuer generality.",
+  "cases": [
+    {
+      "case_id": "dev-tax-omission",
+      "split": "development",
+      "query": "截至 2024-11-01 已披露，请由财务、文档或风险成员按实际需要协作研究 Apple Inc.（AAPL）最近一个完整财年。一、列出营业收入、净利润和净利率；二、说明主营业务的硬件产品类别与相关服务；三、根据所得税附注评估一次性税费造成盈利解读误判的风险。财务数值保留工具表格；定性结论用简短文字并逐项标注引用编号。",
+      "sources": [
+        "Business and services",
+        "Income Taxes"
+      ],
+      "topics": [
+        {
+          "id": "business",
+          "patterns": [
+            "手机|智能|smartphone|personal computer|电脑|硬件|hardware",
+            "服务|services"
+          ],
+          "source_contains": "Business and services"
+        },
+        {
+          "id": "tax",
+          "patterns": [
+            "一次性|one.time",
+            "税|tax"
+          ],
+          "source_contains": "Income Taxes"
+        }
+      ],
+      "financial": [
+        {
+          "metric": "revenue",
+          "label": "营业收入",
+          "value": 391035000000,
+          "display": "3,910.35"
+        },
+        {
+          "metric": "net_income",
+          "label": "净利润",
+          "value": 93736000000,
+          "display": "937.36"
+        },
+        {
+          "metric": "net_margin",
+          "label": "净利率",
+          "value": 23.97,
+          "display": "23.97%"
+        }
+      ],
+      "fault_injected": true,
+      "omission_topic": "tax"
+    },
+    {
+      "case_id": "dev-supply-natural",
+      "split": "development",
+      "query": "截至 2024-11-01 已披露，请由财务、文档或风险成员按实际需要协作研究 Apple Inc.（AAPL）最近一个完整财年。一、列出营业收入；二、依据风险因素披露分析单一来源供应商和外包制造依赖可能怎样影响产品交付。财务数值保留工具表格；定性结论用简短文字并逐项标注引用编号。",
+      "sources": [
+        "Supply chain"
+      ],
+      "topics": [
+        {
+          "id": "supply",
+          "patterns": [
+            "供应链|供应商|外包|单一来源|supply chain|outsourc|single.source|supplier"
+          ],
+          "source_contains": "Supply chain"
+        }
+      ],
+      "financial": [
+        {
+          "metric": "revenue",
+          "label": "营业收入",
+          "value": 391035000000,
+          "display": "3,910.35"
+        }
+      ],
+      "fault_injected": false,
+      "omission_topic": null
+    },
+    {
+      "case_id": "validation-price-omission",
+      "split": "validation",
+      "query": "截至 2024-11-01 已披露，请由财务、文档或风险成员按实际需要协作研究 Apple Inc.（AAPL）最近一个完整财年。一、列出净利润和净利率；二、概述主营业务的产品类别和服务；三、依据风险因素解释价格竞争对盈利能力的潜在影响。财务数值保留工具表格；定性结论用简短文字并逐项标注引用编号。",
+      "sources": [
+        "Business and services",
+        "Competition"
+      ],
+      "topics": [
+        {
+          "id": "business",
+          "patterns": [
+            "手机|智能|smartphone|personal computer|电脑|硬件|hardware",
+            "服务|services"
+          ],
+          "source_contains": "Business and services"
+        },
+        {
+          "id": "competition",
+          "patterns": [
+            "价格竞争|定价竞争|价格.*竞争|竞争.*价格|price competition|pricing pressure"
+          ],
+          "source_contains": "Competition"
+        }
+      ],
+      "financial": [
+        {
+          "metric": "net_income",
+          "label": "净利润",
+          "value": 93736000000,
+          "display": "937.36"
+        },
+        {
+          "metric": "net_margin",
+          "label": "净利率",
+          "value": 23.97,
+          "display": "23.97%"
+        }
+      ],
+      "fault_injected": true,
+      "omission_topic": "competition"
+    },
+    {
+      "case_id": "validation-tax-natural",
+      "split": "validation",
+      "query": "截至 2024-11-01 已披露，请由财务、文档或风险成员按实际需要协作研究 Apple Inc.（AAPL）最近一个完整财年。一、列出净利润；二、依据所得税附注讨论一次性税费如何影响对经常性盈利的判断，不据此推断主营业务已经恶化。财务数值保留工具表格；定性结论用简短文字并逐项标注引用编号。",
+      "sources": [
+        "Income Taxes"
+      ],
+      "topics": [
+        {
+          "id": "tax",
+          "patterns": [
+            "一次性|one.time",
+            "税|tax"
+          ],
+          "source_contains": "Income Taxes"
+        }
+      ],
+      "financial": [
+        {
+          "metric": "net_income",
+          "label": "净利润",
+          "value": 93736000000,
+          "display": "937.36"
+        }
+      ],
+      "fault_injected": false,
+      "omission_topic": null
+    },
+    {
+      "case_id": "test-product-mix-natural",
+      "split": "test",
+      "query": "截至 2024-11-01 已披露，请由财务、文档或风险成员按实际需要协作研究 Apple Inc.（AAPL）最近一个完整财年。一、列出营业收入和净利润；二、依据公司业务披露解释主要硬件产品组合及其相关服务，不自行估算分部占比。财务数值保留工具表格；定性结论用简短文字并逐项标注引用编号。",
+      "sources": [
+        "Business and services"
+      ],
+      "topics": [
+        {
+          "id": "business",
+          "patterns": [
+            "手机|智能|smartphone|personal computer|电脑|硬件|hardware",
+            "服务|services"
+          ],
+          "source_contains": "Business and services"
+        }
+      ],
+      "financial": [
+        {
+          "metric": "revenue",
+          "label": "营业收入",
+          "value": 391035000000,
+          "display": "3,910.35"
+        },
+        {
+          "metric": "net_income",
+          "label": "净利润",
+          "value": 93736000000,
+          "display": "937.36"
+        }
+      ],
+      "fault_injected": false,
+      "omission_topic": null
+    },
+    {
+      "case_id": "test-operating-risks-natural",
+      "split": "test",
+      "query": "截至 2024-11-01 已披露，请由财务、文档或风险成员按实际需要协作研究 Apple Inc.（AAPL）最近一个完整财年。一、列出营业收入、净利润及净利率；二、依据公司业务披露描述硬件产品和服务；三、分别说明供应链依赖与价格竞争两项风险的潜在影响，不能把风险披露当作本期已经发生的损失。财务数值保留工具表格；定性结论用简短文字并逐项标注引用编号。",
+      "sources": [
+        "Business and services",
+        "Supply chain",
+        "Competition"
+      ],
+      "topics": [
+        {
+          "id": "business",
+          "patterns": [
+            "手机|智能|smartphone|personal computer|电脑|硬件|hardware",
+            "服务|services"
+          ],
+          "source_contains": "Business and services"
+        },
+        {
+          "id": "supply",
+          "patterns": [
+            "供应链|供应商|外包|单一来源|supply chain|outsourc|single.source|supplier"
+          ],
+          "source_contains": "Supply chain"
+        },
+        {
+          "id": "competition",
+          "patterns": [
+            "价格竞争|定价竞争|价格.*竞争|竞争.*价格|price competition|pricing pressure"
+          ],
+          "source_contains": "Competition"
+        }
+      ],
+      "financial": [
+        {
+          "metric": "revenue",
+          "label": "营业收入",
+          "value": 391035000000,
+          "display": "3,910.35"
+        },
+        {
+          "metric": "net_income",
+          "label": "净利润",
+          "value": 93736000000,
+          "display": "937.36"
+        },
+        {
+          "metric": "net_margin",
+          "label": "净利率",
+          "value": 23.97,
+          "display": "23.97%"
+        }
+      ],
+      "fault_injected": false,
+      "omission_topic": null
+    },
+    {
+      "case_id": "test-supplier-omission",
+      "split": "test",
+      "query": "截至 2024-11-01 已披露，请研究 Apple Inc.（AAPL）最近一个完整财年并由成员协作完成：一、列出营业收入和净利率；二、介绍硬件产品类别及相关服务；三、依据风险披露说明供应链单一来源及外包伙伴依赖对产品供应的潜在影响。保留财务工具表格，每项定性分析都应附来源编号。",
+      "sources": [
+        "Business and services",
+        "Supply chain"
+      ],
+      "topics": [
+        {
+          "id": "business",
+          "patterns": [
+            "手机|智能|smartphone|personal computer|电脑|硬件|hardware",
+            "服务|services"
+          ],
+          "source_contains": "Business and services"
+        },
+        {
+          "id": "supply",
+          "patterns": [
+            "供应链|供应商|外包|单一来源|supply chain|outsourc|single.source|supplier"
+          ],
+          "source_contains": "Supply chain"
+        }
+      ],
+      "financial": [
+        {
+          "metric": "revenue",
+          "label": "营业收入",
+          "value": 391035000000,
+          "display": "3,910.35"
+        },
+        {
+          "metric": "net_margin",
+          "label": "净利率",
+          "value": 23.97,
+          "display": "23.97%"
+        }
+      ],
+      "fault_injected": true,
+      "omission_topic": "supply"
+    }
+  ]
+}

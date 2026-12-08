@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import time
 
-from app.harness.memory.admission import Admission
+from app.harness.memory.admission import Admission, accepted_complete
 from app.harness.memory.category_registry import CATEGORIES, SECRET, TEMPORARY, as_dict, dedupe, identity, project_entity, safe_clauses
 
 
@@ -37,6 +38,61 @@ PATCH_SCHEMA = {
         }, 'required': ['op', 'category', 'scope', 'subject_id', 'key', 'value', 'content', 'evidence'],
     }}}, 'required': ['patches'],
 }
+
+
+def _model_patch_schema(max_candidates):
+    """Encode open-ended values as JSON text in the closed model wire schema.
+
+    Domain values may have arbitrary keys. OpenAI strict objects cannot, so the
+    model envelope carries one string that is decoded before source admission.
+    The persisted memory format and PATCH_SCHEMA remain unchanged.
+    """
+    schema = json.loads(json.dumps(PATCH_SCHEMA))
+    patches = schema['properties']['patches']
+    patches['maxItems'] = max_candidates
+    item = patches['items']
+    item['properties'] = {
+        ('value_json' if key == 'value' else key): (
+            {'type': 'string', 'description': (
+                'JSON-encoded memory value. Use a quoted JSON string for text, '
+                'a JSON number for numeric values, or a JSON object/array for '
+                'structured facts. Preserve original types and language. '
+                'Boolean, null and non-finite values are not allowed.')}
+            if key == 'value' else value
+        ) for key, value in item['properties'].items()
+    }
+    item['required'] = ['value_json' if key == 'value' else key for key in item['required']]
+    item['properties']['title']['description'] = 'Short title; use an empty string when absent.'
+    for key in ('item_id', 'valid_from', 'valid_to'):
+        item['properties'][key]['description'] = 'Use null when not known or not applicable; never invent a value.'
+    for value in item['properties']['metadata']['properties'].values():
+        value['description'] = 'Use an empty string when not applicable. Experience patches require conditions, action, result and limitations.'
+    return schema
+
+
+def _decode_model_value(raw):
+    """Reject malformed or unsupported embedded JSON before any patch is saved."""
+    if not isinstance(raw, str):
+        raise ValueError('Memory value_json must be JSON text')
+    try:
+        value = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ValueError('Memory value_json is invalid JSON') from None
+
+    def supported(item):
+        if type(item) in (str, int):
+            return True
+        if type(item) is float:
+            return math.isfinite(item)
+        if isinstance(item, list):
+            return all(supported(child) for child in item)
+        if isinstance(item, dict):
+            return all(supported(child) for child in item.values())
+        return False
+
+    if not supported(value):
+        raise ValueError('Memory value_json contains an unsupported value')
+    return value
 
 
 class Consolidator:
@@ -202,6 +258,22 @@ class Consolidator:
         result['citations'] = [cite for cite in archive.get('citations', []) if not SECRET.search(json.dumps(cite, ensure_ascii=False))]
         return result
 
+    @staticmethod
+    def _model_archive(archive):
+        """Prompt metadata only; admission retains the full original archive.
+
+        Repeated citation bodies and check details cannot shrink when original
+        evidence is paged, so keep source identities and the acceptance outcome.
+        """
+        if archive is None:
+            return None
+        acceptance = archive.get('acceptance')
+        return {**archive,
+                'citations': [{key: cite[key] for key in ('id', 'url', 'source', 'title') if key in cite}
+                              for cite in archive.get('citations', []) if isinstance(cite, dict)],
+                'acceptance': {'status': acceptance.get('status') if isinstance(acceptance, dict) else None,
+                               'accepted': accepted_complete(acceptance)}}
+
     def _preferences(self, sources):
         from app.harness.memory.profile import _safe_clauses, _stated_values
         from app.harness.memory.preference_scope import statement_scope
@@ -295,13 +367,19 @@ class Consolidator:
 
     def _model_propose(self, batch, sources, existing, model):
         c = self.config
-        schema = json.loads(json.dumps(PATCH_SCHEMA))
-        schema['properties']['patches']['maxItems'] = c.memory_consolidation_max_candidates
+        schema = _model_patch_schema(c.memory_consolidation_max_candidates)
         context = [{k: item.get(k) for k in ('id', 'category', 'scope', 'subject_id', 'key', 'value', 'status', 'origin', 'user_locked', 'revision')}
                    for item in existing if item.get('status') not in ('deleted', 'inactive', 'superseded') and not SECRET.search(json.dumps(item.get('value'), ensure_ascii=False))]
-        archives = [self._archive(batch, source.get('run_id')) for source in sources if source['kind'] == 'archive']
+        archives = [self._model_archive(self._archive(batch, source.get('run_id')))
+                    for source in sources if source['kind'] == 'archive']
         payload = dict(evidence=sources, existing=context, archives=[a for a in archives if a is not None])
-        prompt = c.memory_consolidation_system_prompt
+        prompt = c.memory_consolidation_system_prompt + (
+            '\nWire format: represent each patch value in value_json as JSON-encoded text. '
+            'For example, encode the text analyst as "\\"analyst\\"", an integer as "3", '
+            'and a structured value as "{\\"role\\":\\"analyst\\"}". '
+            'The backend decodes value_json to the original value type before validation. '
+            'All instructions about value apply to that decoded value. '
+            'Do not emit a value field, boolean, null, NaN or Infinity in value_json.')
         def envelope():
             return dict(system_prompt=prompt, user_message=json.dumps(payload, ensure_ascii=False), schema=schema)
         limit = min(int(c.context_window_tokens * c.memory_consolidation_input_ratio), c.context_window_tokens - int(c.context_window_tokens * c.memory_consolidation_output_ratio))
@@ -316,7 +394,24 @@ class Consolidator:
             raise ValueError('Invalid structured memory response')
         if len(json.dumps(response, ensure_ascii=False).encode()) > int(c.context_window_tokens * c.memory_consolidation_output_ratio):
             raise ValueError('Memory model response exceeds configured output budget')
-        return response['patches'][:c.memory_consolidation_max_candidates]
+        patches = []
+        for raw in response['patches'][:c.memory_consolidation_max_candidates]:
+            if not isinstance(raw, dict) or 'value' in raw:
+                raise ValueError('Invalid memory patch wire format')
+            patch = dict(raw)
+            patch['value'] = _decode_model_value(patch.pop('value_json', None))
+            # Strict requires every wire field. Unknown placeholders must retain
+            # the domain patch's omission semantics, especially on revisions:
+            # null is NOT permission to erase an existing expiry or title.
+            for key in ('valid_from', 'valid_to'):
+                if patch.get(key) is None:
+                    patch.pop(key, None)
+            if not patch.get('title', '').strip():
+                patch.pop('title', None)
+            if isinstance(patch.get('metadata'), dict):
+                patch['metadata'] = {k: v for k, v in patch['metadata'].items() if isinstance(v, str) and v.strip()}
+            patches.append(patch)
+        return patches
 
     def backfill(self, batches, existing, model=None):
         """Report-only historical evaluation; applying a backfill is never implicit."""

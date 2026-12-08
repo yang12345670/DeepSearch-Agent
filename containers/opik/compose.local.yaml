@@ -1,0 +1,44 @@
+# Overlay for the official Opik 2.4.1 Compose file. The launcher selects only
+# frontend and its dependencies; evaluator/demo/guardrail services stay off.
+services:
+  mysql:
+    mem_limit: 512m
+    command: ["--innodb-buffer-pool-size=128M", "--max-connections=80"]
+    restart: unless-stopped
+  redis:
+    mem_limit: 96m
+    restart: unless-stopped
+  clickhouse-init:
+    image: alpine:3.23.2
+  clickhouse:
+    mem_limit: 2g
+    restart: unless-stopped
+  zookeeper:
+    mem_limit: 256m
+    environment:
+      JVMFLAGS: "-Xms32m -Xmx128m"
+    restart: unless-stopped
+  minio:
+    mem_limit: 256m
+    restart: unless-stopped
+  backend:
+    mem_limit: 1200m
+    ports: !override []
+    depends_on:
+      mc:
+        condition: service_completed_successfully
+    environment:
+      JAVA_OPTS: "-Dliquibase.propertySubstitutionEnabled=true -XX:+UseG1GC -Xms128m -Xmx700m"
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=60.0"
+      OPIK_USAGE_REPORT_ENABLED: "false"
+      OPIK_OTEL_SDK_ENABLED: "false"
+      TOGGLE_WELCOME_WIZARD_ENABLED: "false"
+      TOGGLE_ANNOTATION_QUEUE_AUTOMATION_ENABLED: "false"
+    restart: unless-stopped
+  frontend:
+    mem_limit: 96m
+    ports: !override
+      - "127.0.0.1:5173:5173"
+    environment:
+      NGINX_PORT: "5173"
+    restart: unless-stopped

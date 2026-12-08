@@ -61,7 +61,8 @@ def _arguments(ticker, metrics, limit, as_of):
         raise ValueError("metrics must not contain duplicates")
     if type(limit) is not int or not 1 <= limit <= 10:
         raise ValueError("limit must be an integer from 1 to 10")
-    today = datetime.now(timezone.utc).date()
+    from app.contracts.run_clock import today_utc
+    today = today_utc()
     cutoff = today if as_of is None else _iso_date(as_of)
     if cutoff > today:
         raise ValueError("as_of cannot be in the future")

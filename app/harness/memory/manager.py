@@ -10,9 +10,10 @@ from dataclasses import dataclass, field
 
 from app.config import settings
 from app.contracts import RunControlError
+from app.contracts.collaboration import strip_collaboration_metadata
 from app.harness.budgets import ContextBudgetPolicy
 from app.harness.context import count_tokens
-from app.harness.history import clean_history, plain_value, previous_scope, result_scope, stored_answer
+from app.harness.history import clean_history, plain_value, previous_scope, result_scope, stored_answer, executed_skill
 from app.harness.memory.compaction import ConversationCompactor, ContextOverflowError, serialized
 from app.harness.memory.profile import extract_user_memories, valid_profile_value, valid_profile_metadata
 from app.harness.memory.preference_scope import current_request_overrides, scope_for_request, validate_scope
@@ -133,7 +134,8 @@ class MemoryManager:
         self.store.ensure_session_owner(session_id, user_id, title=query[:30] or "New Chat")
         messages = self.store.load_context(session_id, user_id)
         checkpoint = self.store.load_summary(session_id, user_id)
-        now = time.time()
+        from app.contracts.run_clock import business_time
+        now = business_time()
         scope = previous_scope(messages, now=now, idle_seconds=(
             self.config.memory_scope_idle_seconds
             if getattr(self.config, 'memory_temporal_enabled', False) else None))
@@ -146,7 +148,7 @@ class MemoryManager:
                   if history_budget is None else history_budget)
         # Evidence stays in structured records. Give the summarizer stable pointers,
         # not copies of full financial responses or browser presentation metadata.
-        run_ids = list({row['run_id'] for row in messages if row.get('run_id')})
+        run_ids = sorted({row['run_id'] for row in messages if row.get('run_id')})
         records = self.store.list_tool_results(session_id, user_id, run_ids=run_ids) if run_ids else []
         by_run = {}
         for record in records:
@@ -297,53 +299,60 @@ class MemoryManager:
             return ""
 
     def complete_turn(self, request, result, run_id: str, model=None, emit=None) -> None:
+        cancellation = getattr(getattr(model, 'state', None), 'cancelled', None)
+        if cancellation is True or (callable(getattr(cancellation, 'is_set', None)) and cancellation.is_set()):
+            raise RunControlError('Run cancelled before memory commit')
         value = plain_value(result)
+        content = stored_answer(value)
+        scope = result_scope(value)
+        archive_skill = executed_skill(value)
         archive_status = value.get('workflow_status')
         if archive_status == 'complete' and value.get('acceptance') is not None:
             from app.harness.memory.admission import accepted_complete
             if not accepted_complete(value['acceptance']):
                 archive_status = 'partial'
+        archive_turn = bool(archive_skill) and archive_status in {'complete', 'partial'}
         if self.wiki_enabled:
-            value = plain_value(result)
-            routing = value.get('routing') or {}
             archive = None
-            if routing.get('status') == 'skill' and value.get('workflow_status') in {'complete', 'partial'}:
-                archive = {'skill_id': routing['skill_id'], 'query': request.query,
-                           'answer': stored_answer(result), 'parameters': value.get('parameters') or {},
+            if archive_turn:
+                archive = {'skill_id': archive_skill, 'query': request.query,
+                           'answer': strip_collaboration_metadata(content), 'parameters': value.get('parameters') or {},
                            'status': archive_status, 'citations': value.get('citations') or [],
                            'artifacts': value.get('artifacts') or [], 'acceptance': value.get('acceptance')}
             # The background worker gets original persisted evidence, never this
             # run's gateway (which may already be cancelled or out of budget).
             import re
             priority = bool(archive or re.search(r'以后|默认|记住|更正|改为|always|remember|default|correction', request.query, re.I))
+            jobs = self.memory_jobs()
             self.store.commit_turn(request.session_id, request.user_id, request.query,
-                                   stored_answer(result), result_scope(result), run_id,
-                                   memory_job_store=self.memory_jobs(), archive_payload=archive,
+                                   content, scope, run_id,
+                                   memory_job_store=jobs, archive_payload=archive,
                                    memory_priority=priority)
             if emit:
-                emit('memory.queued', learning_enabled=self.config.memory_auto_learning_enabled)
+                emit('memory.queued', learning_enabled=jobs.automatic_learning_enabled)
             return
         self.store.commit_turn(
             request.session_id, request.user_id, request.query,
-            stored_answer(result), result_scope(result), run_id,
+            content, scope, run_id,
         )
-        value = plain_value(result)
-        routing = value.get("routing") or {}
-        if routing.get('status') == 'skill' and value.get('workflow_status') in {'complete', 'partial'}:
+        if archive_turn:
             try:
                 archive_id = self.store.save_research_archive(
-                    request.session_id, request.user_id, run_id, skill_id=routing['skill_id'],
-                    query=request.query, answer=stored_answer(result), parameters=value.get('parameters') or {},
+                    request.session_id, request.user_id, run_id, skill_id=archive_skill,
+                    query=request.query, answer=strip_collaboration_metadata(content),
+                    parameters=value.get('parameters') or {},
                     status=archive_status, citations=value.get('citations') or [],
                     artifacts=value.get('artifacts') or [], acceptance=value.get('acceptance'))
                 if emit:
-                    emit('memory.archived', archive_id=archive_id, skill_id=routing['skill_id'])
+                    emit('memory.archived', archive_id=archive_id, skill_id=archive_skill)
             except RunControlError:
                 raise
             except Exception as exc:
                 logger.warning('Research archive write failed (%s); committed conversation retained', type(exc).__name__)
                 if emit:
                     emit('memory.archive_failed', error_type=type(exc).__name__)
+        if getattr(self.config, 'public_access_mode', 'local') != 'local':
+            return
         try:
             rows = self.store.load_context(request.session_id, request.user_id)
             user_message = next(row for row in reversed(rows) if row.get('run_id') == run_id and row['role'] == 'user')
@@ -358,10 +367,10 @@ class MemoryManager:
                     emit('memory.profile_updated', records=len(changed))
         except RunControlError:
             cancelled = getattr(getattr(model, 'state', None), 'cancelled', None)
-            if cancelled is True or (callable(getattr(cancelled, 'is_set', None)) and cancelled.is_set()):
-                raise
+            cancelled = cancelled is True or (callable(getattr(cancelled, 'is_set', None)) and cancelled.is_set())
+            # The turn is committed. Preference extraction can only affect enrichment.
             if emit:
-                emit('memory.profile_skipped', reason='budget')
+                emit('memory.profile_skipped', reason='cancelled' if cancelled else 'budget')
         except Exception as exc:
             logger.warning('Optional profile update failed (%s); committed conversation retained', type(exc).__name__)
             if emit:

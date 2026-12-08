@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+from app.agent.workflow_evidence import quote_markdown
+
 
 def _financial_runs(traces):
     return [trace for trace in traces if trace.name == "analyze_financials"]
@@ -12,27 +14,31 @@ def _financial_attempted(traces):
 
 
 def _error(trace):
-    return trace.error or trace.response.get("error")
+    error = trace.error or trace.response.get("error")
+    if not error and trace.name == "rag":
+        processing = trace.response.get("evidence_processing") or {}
+        if processing.get("status") != "complete":
+            error = processing.get("message") or "检索原文尚未全部完成处理。"
+    return error
 
 
-def _search_sections(traces):
+def _search_sections(traces, *, markdown=False):
     sections = []
     for trace in traces:
-        if trace.name != "search_knowledge_base" or _error(trace):
+        if trace.name != "rag" or _error(trace):
             continue
-        answer = trace.response.get("answer")
-        if not isinstance(answer, str) or not answer.strip():
-            continue
-        citations = [
-            f"[{item.get('id', index)}] {item.get('source', '')}"
-            for index, item in enumerate(trace.response.get("citations") or [], 1)
-            if isinstance(item, dict) and item.get("source")
-        ]
-        sections.append({
-            "heading": f"资料分析：{trace.arguments.get('query', '')}",
-            "body": answer,
-            "citations": citations,
-        })
+        # Runtime retrieval no longer synthesizes an `answer`. Harness owns the
+        # complete processing manifest; preserve every completed source note.
+        processing = trace.response["evidence_processing"]
+        for index, note in enumerate(processing.get("notes", []), 1):
+            summary, quote = note["summary"], note["quote"]
+            if markdown:
+                summary, quote = quote_markdown(summary), quote_markdown(quote)
+            sections.append({
+                "heading": f"资料分析：{trace.arguments.get('query', '')} · {index}",
+                "body": "处理笔记（模型归纳）：\n\n" + summary + "\n\n原文引用：\n\n" + quote,
+                "citations": [f"[{index}] {note['source']}"],
+            })
     return sections
 
 
@@ -41,7 +47,7 @@ def _limitations(traces):
         "analyze_financials": "财务分析",
         "get_financials": "财务取数",
         "calculate_metrics": "财务计算",
-        "search_knowledge_base": "资料检索",
+        "rag": "资料检索",
         "generate_pdf": "PDF 导出",
     }
     return [
@@ -55,6 +61,8 @@ def financial_pdf_sections(traces):
     runs = _financial_runs(traces)
     if not _financial_attempted(traces):
         return None
+    if any(trace.name == "rag" and _error(trace) for trace in traces):
+        raise ValueError("检索原文尚未全部完成处理，不能生成完整研究 PDF")
     sections = []
     for trace in runs:
         if not _error(trace):
@@ -80,7 +88,7 @@ def compose_financial_answer(traces):
             parts.append(answer)
     if not parts:
         parts.append("财务分析未完成，未生成未经核对的财务结果。")
-    for section in _search_sections(traces):
+    for section in _search_sections(traces, markdown=True):
         text = f"## {section['heading']}\n\n{section['body']}"
         if section["citations"]:
             text += "\n\n来源：\n" + "\n".join(f"- {item}" for item in section["citations"])

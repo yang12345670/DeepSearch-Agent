@@ -26,6 +26,8 @@ class MemoryObservation(BaseModel):
     observed_at: float
     support: bool = True
     verified: bool = False
+    # Trusted archive outcome provenance; None preserves pre-acceptance records.
+    task_acceptance: Literal['complete', 'unverified'] | None = None
 
 class MemoryItem(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)

@@ -68,14 +68,26 @@ def _input(fact: dict, markdown: bool) -> str:
     return f"{_cell(text) if markdown else text}；{_source(fact, markdown)}"
 
 
-def _coverage(dataset: dict, years: int, growth: bool) -> list[str]:
+def _has_percent_results(results) -> bool:
+    return any(row.get("unit") == "percent" and row.get("status") == "ok"
+               and row.get("value") is not None for row in results)
+
+
+def _coverage(dataset: dict, years: int, growth: bool, results=()) -> list[str]:
     available = len(dataset["periods"])
     shown = min(years, available)
     notes = [
         f"请求最近 {years} 个财年；实际展示 {shown} 个财年。披露截止日：{dataset['as_of']}。",
-        "按财年实际起止日期展示；金额单位为 USD，资产、权益和现金为期末时点值。"
-        "使用截止日之前最新披露版本；百分比直接采用计算器结果并显示两位小数。",
+        "按财年实际起止日期展示；金额单位为 USD。",
     ]
+    if dataset.get("version_policy") == "latest_filed_as_of":
+        notes.append("使用披露截止日及之前的最新披露版本。")
+    if _has_percent_results(results):
+        notes.append("百分比直接采用计算器结果并显示两位小数。")
+    instant_labels = dict.fromkeys(_LABELS[fact["metric"]] for fact in dataset.get("facts", [])
+                                   if fact.get("period_type") == "instant" and fact.get("metric") in _LABELS)
+    if instant_labels:
+        notes.append("、".join(instant_labels) + "为期末时点值。")
     if available < years:
         notes.append(f"覆盖限制：数据源仅提供 {available} 个符合条件的财年，无法覆盖所请求的 {years} 个财年。")
     if growth:
@@ -139,16 +151,19 @@ def _answer(dataset: dict, periods: list[dict], facts: list[dict], calculations:
             notes: list[str], years: int) -> str:
     title = f"## {dataset['ticker']} 年度财务分析"
     answer = [title, f"披露截止：**{dataset['as_of']}** · 最近 **{len(periods)}** 个财年"]
+    results = calculations["results"] if calculations is not None else []
     if periods:
-        answer.append(f"展示期间：{periods[-1]['start']} 至 {periods[0]['end']}。"
-                      "表头为各财年实际截止日；金额单位见指标名，百分比显示两位小数。")
+        display = (f"展示期间：{periods[-1]['start']} 至 {periods[0]['end']}。"
+                   "表头为各财年实际截止日；金额单位见指标名。")
+        if _has_percent_results(results):
+            display += "百分比显示两位小数。"
+        answer.append(display)
     else:
         answer.append("暂无符合披露截止日的年度数据。")
     if len(periods) < years:
         answer.append(f"覆盖提示：请求 {years} 个财年，当前仅有 {len(periods)} 个。")
     if facts:
         answer.extend(["### 基础指标", _compact_table(facts, periods, amounts=True)])
-    results = calculations["results"] if calculations is not None else []
     if results:
         answer.extend(["### 计算指标", _compact_table(results, periods)])
 
@@ -158,8 +173,11 @@ def _answer(dataset: dict, periods: list[dict], facts: list[dict], calculations:
             if fact not in evidence:
                 evidence.append(fact)
     details = ["<details>", "<summary>计算依据与来源</summary>", "### 统计口径",
-               "\n\n".join(_cell(note) for note in notes),
-               "表内金额按指标统一换算并显示两位小数；以下原始值保留数据源及计算器的完整精度。"]
+               "\n\n".join(_cell(note) for note in notes)]
+    if facts:
+        details.append("表内金额按指标统一换算并显示两位小数。")
+    if results:
+        details.append("计算结果及其公式、输入和来源列于下方。")
     if periods:
         details.extend(["### 财年期间", "\n".join(
             f"- {_cell(period['label'])}：{period['start']} 至 {period['end']}" for period in periods)])
@@ -194,7 +212,7 @@ def _answer(dataset: dict, periods: list[dict], facts: list[dict], calculations:
 
 def _render(dataset: dict, periods: list[dict], facts: list[dict], calculations: dict | None,
             years: int, growth: bool) -> tuple[str, list[dict]]:
-    notes = _coverage(dataset, years, growth)
+    notes = _coverage(dataset, years, growth, calculations["results"] if calculations is not None else [])
     title = f"{dataset['ticker']} 年度财务分析"
     answer = _answer(dataset, periods, facts, calculations, notes, years)
     sections = [{"heading": title, "body": "\n\n".join(notes), "citations": []}]
@@ -257,6 +275,11 @@ def _render(dataset: dict, periods: list[dict], facts: list[dict], calculations:
     },
 )
 def analyze_financials(ticker: str, years: int, fact_metrics: list[str], metrics: list[str], as_of=None) -> dict:
+    return run_analysis(ticker, years, fact_metrics, metrics, as_of,
+                        fetch=get_financials, calculator=calculate_metrics)
+
+
+def run_analysis(ticker, years, fact_metrics, metrics, as_of=None, *, fetch, calculator) -> dict:
     """Fetch one snapshot, calculate from its ID, and render only requested years."""
     if type(years) is not int or not 1 <= years <= 10:
         raise ValueError("years must be an integer from 1 to 10")
@@ -274,7 +297,7 @@ def analyze_financials(ticker: str, years: int, fact_metrics: list[str], metrics
                        "limit": min(years + 1, 10) if growth else years}
     if as_of is not None:
         fetch_arguments["as_of"] = as_of
-    dataset = get_financials(**fetch_arguments)
+    dataset = fetch(**fetch_arguments)
     steps = [{"name": "get_financials", "arguments": fetch_arguments, "response": dataset}]
     periods = [{**period, "label": f"截至 {period['end']} 的财年"} for period in dataset["periods"][:years]]
     ends = {period["end"] for period in periods}
@@ -282,7 +305,7 @@ def analyze_financials(ticker: str, years: int, fact_metrics: list[str], metrics
     calculations = None
     if metrics:
         calculation_arguments = {"dataset_id": dataset["dataset_id"], "metrics": list(metrics)}
-        calculated = calculate_metrics(**calculation_arguments)
+        calculated = calculator(**calculation_arguments)
         steps.append({"name": "calculate_metrics", "arguments": calculation_arguments, "response": calculated})
         results = [row for row in calculated["results"] if row["period_end"] in ends]
         calculations = {**calculated, "results": results,
@@ -291,6 +314,8 @@ def analyze_financials(ticker: str, years: int, fact_metrics: list[str], metrics
     output = {"answer": answer, "sections": sections, "dataset_id": dataset["dataset_id"],
               "ticker": dataset["ticker"], "as_of": dataset["as_of"], "periods": periods,
               "facts": facts, "steps": steps}
+    if "version_policy" in dataset:
+        output["version_policy"] = dataset["version_policy"]
     if calculations is not None:
         output["calculations"] = calculations
     return output
